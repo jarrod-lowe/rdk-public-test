@@ -26,7 +26,7 @@
   "module": {
     "notes": {
       "account_local": true,
-      "description": "Notes, each with its number of words",
+      "description": "Notes with their word counts",
       "name": "${replace(replace(var.names[\"notes\"][\"name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
       "source": "./modules/s3-bucket"
     },

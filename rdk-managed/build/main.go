@@ -31,6 +31,10 @@ import (
 // rdk's repofs writes; a test in rdk asserts the two stay identical.
 const scratchGitignore = "*\n"
 
+// pin is a module the generated Lambda code imports, directly or not, and the
+// lowest version of it the build accepts.
+type pin struct{ Path, Version string }
+
 // Runner runs the go tool in dir (the process's own directory if empty) with
 // the given arguments (not including "go") and returns what it wrote to
 // stdout. A failure's error carries go's stderr text, kept apart from stdout
@@ -135,7 +139,7 @@ func run(args []string, stdout, stderr io.Writer, r Runner) int {
 func moduleRoot(r Runner) (string, error) {
 	out, err := r.Run("", toolEnv(), "env", "GOMOD")
 	if err != nil {
-		return "", fmt.Errorf("go env GOMOD: %v", err)
+		return "", fmt.Errorf("go env GOMOD: %w", err)
 	}
 	gomod := strings.TrimSpace(string(out))
 	if gomod == "" || gomod == os.DevNull {
@@ -206,7 +210,7 @@ func checkModule(root string, r Runner) (notes []string, err error) {
 		// go itself failed (no network, a handler imports a module that does
 		// not exist, go not installed): the generated code is not to blame,
 		// so no go get remedy.
-		return nil, fmt.Errorf("go mod tidy -diff failed:\n%v", runErr)
+		return nil, fmt.Errorf("go mod tidy -diff failed:\n%w", runErr)
 	}
 	if diff != "" {
 		modDiff, sumToo := goModPart(diff)
@@ -227,7 +231,7 @@ func checkModule(root string, r Runner) (notes []string, err error) {
 	}
 	listOut, err := r.Run(root, toolEnv(), args...)
 	if err != nil {
-		return nil, fmt.Errorf("go list -m failed:\n%v", err)
+		return nil, fmt.Errorf("go list -m failed:\n%w", err)
 	}
 	selected := map[string]listedModule{}
 	dec := json.NewDecoder(bytes.NewReader(listOut))
@@ -236,7 +240,7 @@ func checkModule(root string, r Runner) (notes []string, err error) {
 		if err := dec.Decode(&m); err == io.EOF {
 			break
 		} else if err != nil {
-			return nil, fmt.Errorf("reading go list output: %v", err)
+			return nil, fmt.Errorf("reading go list output: %w", err)
 		}
 		selected[m.Path] = m
 	}

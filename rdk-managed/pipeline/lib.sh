@@ -10,6 +10,8 @@ repo_root=$(cd "$pipeline_dir/../.." && pwd)
 # is in the deployment's JSON, which require_deployment selects. Both paths are
 # fixed: no environment variable moves them.
 environments_json=$pipeline_dir/environments.json
+# shellcheck disable=SC2034 # used by the scripts that source this file
+checks_json=$pipeline_dir/checks.json
 deployment_json=
 deployment_name=
 
@@ -29,6 +31,48 @@ annotation_escape() {
 die() {
   printf '::error::%s\n' "$(annotation_escape "$*")"
   exit 1
+}
+# stop is die for the scripts that people run on a laptop too: an annotation in the
+# pipeline, and plain words elsewhere.
+stop() {
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    die "$@"
+  fi
+  printf 'error: %s\n' "$*"
+  exit 1
+}
+# need <tool>... stops if one of them is not installed.
+need() {
+  local tool
+  for tool in "$@"; do
+    command -v "$tool" >/dev/null 2>&1 || stop "$tool is not installed (or not on the PATH), and this needs it"
+  done
+}
+# read_checks sets checks to the code checks of this repository, one on each line, sorted:
+# those that the kinds of the definitions ask for, which are in checks.json, and those for
+# what there is, whoever put it there. The Go ones run if git tracks a go.mod outside
+# rdk-managed, and terraform if there is a directory of that name.
+#
+# It looks every time, and rdk apply does not write the second sort down: a list would be
+# wrong from the commit that adds the first go.mod until the next apply. Nor does rdk
+# apply ask git what it tracks, so that it writes the same files everywhere. One check
+# too many finds nothing to look at, and passes.
+read_checks() {
+  local tracked script
+  # Not one filter that prints nothing for a file it does not understand: that would
+  # look like a repository with no checks.
+  checks=$(jq -er 'if (.checks | type) == "array" and all(.checks[]; type == "string") then .checks | join("\n") else error("checks is not a list of names") end' "$checks_json") ||
+    stop "cannot read the list of checks in rdk-managed/pipeline/checks.json: run rdk apply and commit the result"
+  tracked=$(cd "$repo_root" && git ls-files -- go.mod '*/go.mod' ':(exclude)rdk-managed') ||
+    stop "git cannot say whether there is Go code in $repo_root, so nothing says which checks to run"
+  if [ -n "$tracked" ]; then
+    for script in "$pipeline_dir"/checks/go-*.sh; do
+      script=${script##*/}
+      checks+=$'\n'${script%.sh}
+    done
+  fi
+  if [ -d "$repo_root/terraform" ]; then checks+=$'\nterraform'; fi
+  checks=$(printf '%s\n' "$checks" | LC_ALL=C sort -u | sed '/^$/d')
 }
 warn() { printf '::warning::%s\n' "$(annotation_escape "$*")"; }
 notice() { printf '::notice::%s\n' "$(annotation_escape "$*")"; }
@@ -54,7 +98,10 @@ run_terraform() {
   for argument in "$@"; do
     case $argument in
       -*) ;;
-      *) terraform_command=$argument; break ;;
+      *)
+        terraform_command=$argument
+        break
+        ;;
     esac
   done
   errors=$(mktemp) || die "could not create a temporary file"
@@ -184,11 +231,12 @@ terraform_detail() {
 # terraform_error ends an error: it adds its annotation, and notes what it says about
 # a definition that is gone.
 terraform_error() {
-  local text said
+  local text said definition
   [ -n "$title" ] || return 0
   said=$(redact "$title${detail:+: $detail}")
   text="Terraform: $said"
-  [ -z "$address" ] || text="$text ($address)"
+  definition=$(definition_of "$address")
+  [ -z "$address" ] || text="$text ($address${definition:+, of the definition \"$definition\"})"
   if [ "${#text}" -gt 1000 ]; then
     text="${text:0:1000}..."
   fi

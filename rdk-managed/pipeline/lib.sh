@@ -76,6 +76,8 @@ read_checks() {
 }
 warn() { printf '::warning::%s\n' "$(annotation_escape "$*")"; }
 notice() { printf '::notice::%s\n' "$(annotation_escape "$*")"; }
+# say_warning is a warning in the pipeline, and plain words on a laptop.
+say_warning() { if [ "${GITHUB_ACTIONS:-}" = true ]; then warn "$1"; else echo "warning: $1"; fi; }
 
 # run_terraform <arguments> runs terraform, and when it fails prints an error
 # annotation for each error it reported, so that a failed job says more than its
@@ -91,6 +93,9 @@ notice() { printf '::notice::%s\n' "$(annotation_escape "$*")"; }
 # with an empty line just before such a line still gets through.
 # tee ignores an interrupt, so that a cancelled job's terraform, which
 # is then releasing its lock, does not lose its output pipe.
+#
+# terraform_command is what the advice about a refusal goes by. A caller whose plan is part
+# of an apply sets terraform_advice to say so.
 terraform_command=
 run_terraform() {
   local errors output status=0 argument
@@ -99,7 +104,7 @@ run_terraform() {
     case $argument in
       -*) ;;
       *)
-        terraform_command=$argument
+        terraform_command=${terraform_advice:-$argument}
         break
         ;;
     esac
@@ -236,11 +241,12 @@ terraform_error() {
   said=$(redact "$title${detail:+: $detail}")
   text="Terraform: $said"
   definition=$(definition_of "$address")
+  [ -n "$definition" ] || definition=$(publisher_of "$address")
   [ -z "$address" ] || text="$text ($address${definition:+, of the definition \"$definition\"})"
   if [ "${#text}" -gt 1000 ]; then
     text="${text:0:1000}..."
   fi
-  annotations="$annotations::error::$(annotation_escape "$text$(refusal_advice "$said" "$address")")"$'\n'
+  annotations="$annotations::error::$(annotation_escape "$text$(refusal_advice "$said" "$address")$(certificate_advice "$said")")"$'\n'
   # What a definition allowed is not the reason if another sort of policy refuses, nor,
   # nearly always, for S3: rdk's own roles may delete a bucket, and not its objects.
   [ "$terraform_command" = apply ] && [[ $said =~ $refusal ]] || return 0
@@ -267,6 +273,15 @@ terraform_error() {
 definition_of() {
   if [[ $1 =~ ^module\.([a-z][a-z0-9-]*)\. ]]; then
     printf '%s' "${BASH_REMATCH[1]}"
+  fi
+}
+
+# publisher_of <address> prints the name of the definition that publishes the address, if it is
+# one. They are all in one module, so that they can move between definitions. It prints nothing
+# if no definition does any more.
+publisher_of() {
+  if [[ $1 =~ ^module\.rdk_published_addresses\..*\[\"([a-z0-9/-]+)\"\]$ ]]; then
+    jq -r --arg p "${BASH_REMATCH[1]}" '.module.rdk_published_addresses.parameters[$p].definition // empty' "$repo_root/rdk-managed/terraform/main.tf.json" 2>/dev/null || true
   fi
 }
 
@@ -334,18 +349,84 @@ never_allowed() {
   esac
 }
 
+# plan_reads says whether a plan can do an action when permissions ask for it: "service" if
+# any statement for its service is enough, "named" if it must be written out in full, and
+# nothing if no statement helps. A test compares it with rdk's own rules.
+plan_reads() {
+  local lower named
+  lower=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  named="
+    acm:searchcertificates appsync:evaluatecode appsync:evaluatemappingtemplate
+    bedrock:validateflowdefinition budgets:viewbudget
+    cloudfront:verifydnsconfiguration datapipeline:validatepipelinedefinition
+    ds:checkalias ds:verifytrust ec2:searchlocalgatewayroutes
+    ec2:searchtransitgatewaymulticastgroups ec2:searchtransitgatewayroutes
+    ecr:batchchecklayeravailability ecr:validatepullthroughcacherule
+    elasticbeanstalk:checkdnsavailability
+    elasticbeanstalk:validateconfigurationsettings elastictranscoder:readpipeline
+    elastictranscoder:readpreset es:comparedomainconfiguration events:testeventpattern
+    gamelift:resolvealias gamelift:validatematchmakingruleset
+    glue:checkschemaversionvalidity glue:queryschemaversionmetadata glue:searchtables
+    iot:validatesecurityprofilebehaviors lakeformation:searchdatabasesbylftags
+    lakeformation:searchtablesbylftags lightsail:isvpcpeered logs:testmetricfilter
+    logs:testtransformer observabilityadmin:validatetelemetrypipelineconfiguration
+    osis:validatepipeline resource-groups:searchresources
+    route53domains:checkdomainavailability route53domains:checkdomaintransferability
+    sagemaker:batchdescribemodelpackage schemas:searchschemas sdb:domainmetadata
+    servicecatalog:searchproducts servicecatalog:searchproductsasadmin
+    servicecatalog:searchprovisionedproducts servicediscovery:discoverinstances
+    ssm:describeactivations ssm:describeassociation ssm:describedocument
+    ssm:describedocumentpermission ssm:describemaintenancewindows
+    ssm:describemaintenancewindowtargets ssm:describemaintenancewindowtasks
+    ssm:describeparameters ssm:describepatchbaselines ssm:describepatchgroups
+    ssm:getdefaultpatchbaseline ssm:getdocument ssm:getmaintenancewindow
+    ssm:getmaintenancewindowtask ssm:getpatchbaseline
+    ssm:getpatchbaselineforpatchgroup ssm:getresourcepolicies ssm:getservicesetting
+    ssm:listassociations ssm:listdocuments ssm:listresourcedatasync
+    ssm:listtagsforresource states:validatestatemachinedefinition wafv2:checkcapacity
+    wafv2:validatenetworksecuritymanagerruleconfiguration
+    wafv2:validatenetworksecuritymanagerwebaclconfiguration
+  "
+  case " $(printf '%s' "$named" | tr -s '[:space:]' ' ') " in
+    *" $lower "*) echo named && return 0 ;;
+  esac
+  case $lower in
+    ssm:*) ;;
+    *:batchget* | *:describe* | *:get* | *:list*) echo service ;;
+  esac
+}
+
 # refusal_advice <error> <address> says what to do when AWS refuses a role
 # something for a module of the repository's own (terraform/<name>/), and nothing
 # for any other error. rdk's own modules need only what the roles always allow.
 # left_advice has what to do for a module that the Terraform no longer calls.
 refusal_advice() {
-  local action definition
+  local action definition lower how
   [[ $1 =~ not\ authorized\ to\ perform:\ ([A-Za-z0-9-]+:[A-Za-z0-9*]+) ]] || return 0
   action=${BASH_REMATCH[1]}
+  lower=$(printf '%s' "$action" | tr '[:upper:]' '[:lower:]')
+  # Whatever the address: a parameter that was taken out of its module has none, and is
+  # read back all the same. No module of rdk's own needs this.
+  if [ "$lower" = kms:decrypt ] && [[ $1 == *"explicit deny"* ]]; then
+    printf ' -- rdk denies both deploy roles decrypting by themselves, and through Parameter Store and Secrets Manager, whatever permissions say, so Terraform here cannot have or read an encrypted parameter (SecureString), a secret'"'"'s value, or what a key of its own encrypted. Make it in another way, and let the function read it. If a module made a SecureString, AWS has it already, and every plan and deployment reads it back and stops, also when no module has it any more. Take it out of the module, and have an administrator delete the parameter by hand (aws ssm delete-parameter). Then run this again.'
+    return 0
+  fi
   definition=$(definition_of "$2")
   [ -n "$definition" ] && ! is_gone "$2" && [ -d "$repo_root/terraform/$definition" ] || return 0
-  if [ "$terraform_command" = plan ]; then
-    printf ' -- The plan role may not do %s, and permissions in a definition are for the apply role only: this cannot be allowed yet.' "$action"
+  if [ "$lower" = ssm:getparameter ]; then
+    # shellcheck disable=SC2016 # the ${...} are rdk's names, in a definition
+    printf ' -- Terraform reads the value of a parameter back, in a plan too, and rdk refuses both deploy roles that for all but the paths that permissions name, and the addresses that projects publish for each other. Give it a name that begins with var.rdk.parameter_path, and add this to permissions in the definition %s: {Effect: Allow, Action: "ssm:GetParameter", Resource: "arn:aws:ssm:${region}:${account}:parameter${parameter_path}<the rest of its name>"}. Then have the roles deployed again with bootstrap.sh. Any branch can then read the plain values there. An encrypted one (SecureString) can never be read.' "$definition"
+  elif [ "$terraform_command" = plan ]; then
+    if [[ $1 == *"explicit deny"* ]]; then
+      printf ' -- rdk denies both deploy roles %s, whatever permissions say, as any branch could use it to read what is stored in the account. Take what needs it out of the module.' "$action"
+    elif never_allowed "$action"; then
+      printf ' -- rdk never gives the deploy roles %s for a definition, so do not add it to permissions: rdk apply would refuse it. The roles read only this project'"'"'s own. If this is a data source, such as one for a policy of AWS'"'"'s, write its ARN out in place of it.' "$action"
+    elif how=$(plan_reads "$action") && [ -z "$how" ]; then
+      printf ' -- The plan role may not do %s here, and no permissions change that: they are for the deploy role. A plan gets only the calls that begin with BatchGet, Describe, Get or List, of each service that permissions name, and a few more that read; of ssm, only those for the settings of what a module can make. Take what needs it in a plan, such as a data source, out of the module.' "$action"
+    else
+      [ "$how" = service ] && how='any statement for the service is enough' || how='it must be written out in full, as here'
+      printf ' -- The plan role may not do %s here. Both deploy roles get the reads of each service that permissions name. So if the module needs it, add it to permissions in the definition %s, for example %s: %s. Then have the roles deployed again with bootstrap.sh, from this branch. If the service is there already, this may have the tags of another project or environment, or, in iam, lambda, logs and s3, be nothing that a statement names.' "$action" "$definition" "$(example_statement "$action" "$1")" "$how"
+    fi
   elif [[ $1 == *"explicit deny"* ]]; then
     case $1 in
       *"to perform: "[Ll]ambda:[CcUu]*[Ee]vent[Ss]ource[Mm]apping*) printf ' -- An event source mapping may call only a function of this environment: one that rdk makes, by a ref to its function_arn, or one of the module'"'"'s own with a name that begins with var.rdk.name. One that calls another function already can be deleted, and not changed.' ;;
@@ -353,10 +434,18 @@ refusal_advice() {
       *) printf ' -- rdk denies the deploy role %s, whatever permissions say.' "$action" ;;
     esac
   elif never_allowed "$action"; then
-    printf ' -- rdk never gives the deploy role %s for a definition, so do not add it to permissions: rdk apply would refuse it. If this is one of the project'"'"'s own roles, functions or buckets, see that it has the project'"'"'s names and tags, and a role the boundary and the path var.rdk.role_path. A role can be given to a service other than Lambda once some definition has permissions. Otherwise deploy that part in another way.' "$action"
+    printf ' -- rdk never gives the deploy role %s for a definition, so do not add it to permissions: rdk apply would refuse it. If this is one of the project'"'"'s own roles, functions, buckets or tables, see that it has the project'"'"'s names and tags, and a role the boundary and the path var.rdk.role_path. A role can be given to a service other than Lambda once some definition has permissions. Otherwise deploy that part in another way.' "$action"
   else
     printf ' -- The deploy role may not do %s here. If the module needs it, add it to permissions in the definition %s, for example %s, with what it needs to read, tag, change and delete the same thing. Then have the roles deployed again with bootstrap.sh. If it is there already, the resource may not have this project'"'"'s tags or names, or AWS may not count the tags of a new one: then it needs without_tags and a reason.' "$action" "$definition" "$(example_statement "$action" "$1")"
   fi
+}
+
+# certificate_advice <error> says what to do when AWS does not delete a certificate yet, and
+# nothing for any other error. ACM was seen to say for 45 minutes that a certificate was in use by a
+# CDN that had let go of it, and the provider tries for 20. Terraform gives no address then.
+certificate_advice() {
+  [[ $1 =~ ^deleting\ ACM\ Certificate\ .*ResourceInUseException ]] || return 0
+  printf ' -- AWS says that this certificate is still in use. If this deployment, or one shortly before it, took the name off a CDN, that is to be expected: AWS can go on saying so for about an hour. Nothing is wrong with the site. Wait, and run this job again later: it deletes the certificate. If no CDN lost its name, or it still fails after some hours, look in the ACM console, in the Region that the certificate is in, for what uses it.'
 }
 
 # require_repository checks that GITHUB_REPOSITORY is an owner/name that can
@@ -481,6 +570,41 @@ require_deployment() {
     die "the deployment $deployment_name has a missing or malformed state_profile: run rdk apply and commit the result"
 }
 
+# choose_deployment <wanted> is require_deployment for a laptop, where nothing says which
+# repository this is: the one deployment that there is, or the one that --deployment names.
+choose_deployment() {
+  local wanted=$1 root file found count=0 all=''
+  root=$(cd "$pipeline_dir/../deployments" 2>/dev/null && pwd) || stop "there is no deployment in rdk-managed/deployments: add a deployment file and run rdk apply"
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    file=${file#"$root"/}
+    file=${file%.json}
+    if [ -z "$wanted" ] || [ "$file" = "$wanted" ]; then
+      count=$((count + 1))
+      found=$file
+    fi
+    all="$all${all:+, }$file"
+  done < <(find "$root" -mindepth 3 -maxdepth 3 -type f -name '*.json' | LC_ALL=C sort)
+  case $count in
+    0) stop "there is no deployment${wanted:+ $wanted} in rdk-managed/deployments${all:+: there is $all}" ;;
+    1) ;;
+    *) stop "there is more than one deployment: name one with --deployment. There is $all" ;;
+  esac
+  deployment_json=$root/$found.json
+  deployment_name=$found
+  jq -e 'type == "object"' "$deployment_json" >/dev/null 2>&1 || stop "the deployment $found is not a JSON object: run rdk apply"
+}
+
+# require_own_login <environment> stops unless the AWS login that is active is for the
+# environment's account.
+require_own_login() {
+  local have
+  need aws
+  have=$(aws sts get-caller-identity --query Account --output text) ||
+    stop "there is no AWS login that works: log in to the environment's account, and set AWS_PROFILE if your tools need it"
+  [ "$have" = "$(deploy_get "$1" account)" ] || stop "your AWS login is for another account than the environment $1's: log in to that one, or set AWS_PROFILE"
+}
+
 # deployment_str <key> prints a top-level string of the deployment's JSON.
 deployment_str() {
   jq -er --arg k "$1" '.[$k] | select(type == "string")' "$deployment_json"
@@ -503,18 +627,148 @@ deploy_get() {
   jq -er --arg e "$1" --arg f "$2" '.environments[$e][$f] | select(type == "string")' "$deployment_json"
 }
 
-# write_deployment_vars <environment> <file> writes the variables file that
+# write_deployment_vars <environment> <file> <read|write> writes the variables file that
 # fills terraform's `deployment` variable (the account and region the provider's
-# guard allows) from the selected deployment's JSON, and from nothing else. It
+# guard allows, the topic that alarms go to, the repository that a role for tests
+# trusts, and the zones of the domain names) from the selected deployment's JSON, and, but
+# for the zones' ids, from nothing else. Terraform drops the
+# repository if nothing uses it. It
 # is passed after the environment's own variables file. require_environment has
-# already checked the account is twelve digits and the region a region name; the
+# already checked the account is twelve digits, the region a region name and the topic an ARN or empty; the
 # variable's own validation refuses anything else again, in terraform.
+#
+# A zone that is reached by role gets the role that reads, for a plan, or the one that
+# writes. The zones are there only if the project has a dns-zone. No name of theirs is on its way
+# out yet: apply.sh adds those (add_leaving), and a plan changes nothing.
 write_deployment_vars() {
+  local use=$3 zones='{}' rows zone type id read_role write_role names role
   [ -n "$deployment_json" ] || return 1
-  jq -e --arg e "$1" \
-    '{deployment: {account: .environments[$e].account, region: .environments[$e].region}}' \
+  rows=$(jq -r --arg e "$1" '.environments[$e].dns_zones // {} | to_entries[]
+    | [.key, .value.type, .value.zone_id, .value.read_role, .value.write_role, (.value.names | length | tostring)]
+    | map(if . == "" then "-" else . end) | @tsv' "$deployment_json") ||
+    die "could not read the domain names of environment $1 from the deployment $deployment_name"
+  while IFS=$'\t' read -r zone type id read_role write_role names; do
+    [ -n "$zone" ] || continue
+    role=
+    if [ "$type" = by-role ]; then
+      role=$read_role
+      [ "$use" = read ] || role=$write_role
+    fi
+    if [ "$id" = - ]; then
+      id=
+      case $type in
+        route53 | managed) zone_id_from_roles_stack "$1" "$zone" "$names" ;;
+        by-role)
+          read_dns_roles_stack "$1" "$zone" "$read_role" "$role"
+          zone_id_found=$(printf '%s' "$dns_stack_json" | jq -r '[.Stacks[0].Parameters[]? | select(.ParameterKey == "ZoneId") | .ParameterValue][0] // ""')
+          [[ $zone_id_found =~ ^Z[A-Z0-9]+$ ]] || die "the stack $dns_stack has no zone for dns_zones.$zone of environment $1: run rdk-managed/bootstrap/dns-roles.sh with access to its account"
+          ;;
+        *) zone_id_found= ;;
+      esac
+      id=$zone_id_found
+    fi
+    zones=$(printf '%s' "$zones" | jq -c --arg z "$zone" --arg t "$type" --arg i "$id" --arg r "$role" '.[$z] = {type: $t, zone_id: $i, role: $r, leaving: []}') ||
+      die "could not write the domain names of environment $1"
+  done <<<"$rows"
+  jq -e --arg e "$1" --argjson zones "$zones" \
+    '(.repository | split("/")) as $r
+    | .environments[$e] as $x
+    | {deployment: ({account: $x.account, region: $x.region,
+        alarm_topic: $x.alarm_topic,
+        repository: {owner: $r[0], owner_id: .owner_id, name: $r[1], id: .repository_id}}
+        + (if $zones == {} then {} else {dns_zones: ($zones | with_entries(.value.names = $x.dns_zones[.key].names))} end))}' \
     "$deployment_json" >"$2" ||
     die "could not write the deployment variables for environment $1 from the deployment $deployment_name"
+}
+
+# add_leaving <environment> <file> <terraform directory> puts in the variables file, for each
+# zone, the names whose address or proof is in Terraform's state and which the zone no longer has.
+# The deployment deletes those records, so it has to be allowed to. It needs an initialized
+# directory with the workspace selected. The state can hold secrets: it goes from Terraform to jq,
+# which says nothing of it if it fails.
+add_leaving() {
+  local leaving
+  [ "$(jq '.deployment.dns_zones // {} | length' "$2")" != 0 ] || return 0
+  # shellcheck disable=SC2016 # the $ are the variables of jq
+  leaving=$(terraform -chdir="$3" show -json | jq -ec --slurpfile vars "$2" '
+    if (.format_version | type) == "string" then . else error("not a state") end
+    | [.values.root_module.child_modules[]?] as $modules
+    | $vars[0].deployment.dns_zones
+    | with_entries(.key as $zone | .value |= if .type == "none" then [] else ([.names[]] as $names
+        | [$modules[] | select(.address == "module." + $zone) | .resources[]?
+            | select(.mode == "managed" and .type == "aws_route53_record") | .values
+            | (.name | ascii_downcase | rtrimstr(".")) as $full
+            | if .type | IN("A", "AAAA") then $full
+              # A deployment that stopped part of the way can have left the proof alone.
+              elif .type == "CNAME" and ($full | startswith("_")) then $full | sub("^[^.]*[.]"; "")
+              else empty end]
+        | unique - $names) end)' 2>/dev/null) ||
+    die "cannot read Terraform's state of environment $1, so nothing says which names are on their way out. Nothing has been changed."
+  jq --argjson leaving "$leaving" '.deployment.dns_zones |= with_entries(.value.leaving = $leaving[.key])' "$2" >"$2.new" ||
+    die "could not write the deployment variables for environment $1"
+  mv -- "$2.new" "$2"
+  leaving=$(jq -r '[.deployment.dns_zones[] | select(.leaving != [] and .zone_id == "") | .leaving[]] | join(", ")' "$2") ||
+    die "could not read the deployment variables for environment $1"
+  [ -z "$leaving" ] ||
+    die "the roles stack does not know the zone of names that are on their way out of environment $1: $leaving. Nothing has been changed. An administrator must run rdk-managed/bootstrap/$(deploy_get "$1" account_name)/bootstrap.sh from this branch, or put the zone_id in rdk/deployments/$deployment_name.yaml"
+}
+
+# zone_id_from_roles_stack <environment> <zone> <how many names> sets zone_id_found to the id
+# that bootstrap.sh found for a zone in the environment's own account, or to nothing if it has
+# none and no name needs it.
+zone_id_from_roles_stack() {
+  local ids stack account_name
+  stack=$(env_get "$1" stack) || return 1
+  account_name=$(deploy_get "$1" account_name) || return 1
+  ids=$(aws cloudformation describe-stacks --region "$(deploy_get "$1" region)" --stack-name "$stack" --output json |
+    jq -r '[.Stacks[0].Parameters[]? | select(.ParameterKey == "DnsZoneIds") | .ParameterValue][0] // ""') ||
+    die "cannot read the ids of the zones in the roles stack $stack"
+  zone_id_found=$(printf '%s' "$ids" | jq -Rr --arg z "$2" 'split(",")[] | split("=") | select(length == 2 and .[0] == $z) | .[1]')
+  [[ $zone_id_found =~ ^(Z[A-Z0-9]+)?$ ]] || die "the roles stack $stack has a malformed DnsZoneIds"
+  [ -n "$zone_id_found" ] || [ "$3" = 0 ] ||
+    die "the roles stack $stack does not know the zone of dns_zones.$2 of environment $1, so nothing can be planned or deployed: an administrator must run rdk-managed/bootstrap/$account_name/bootstrap.sh from this branch, which finds it"
+}
+
+# as_role <ARN> <command>... runs a command with the credentials of another role, or with the
+# job's own if the ARN is empty. They stay in a subshell, and are never printed.
+as_role() {
+  local arn=$1
+  shift
+  if [ -z "$arn" ]; then
+    "$@"
+    return
+  fi
+  (
+    credentials=$(aws sts assume-role --role-arn "$arn" --role-session-name rdk-pipeline --query Credentials --output json) || exit 1
+    AWS_ACCESS_KEY_ID=$(printf '%s' "$credentials" | jq -er .AccessKeyId) || exit 1
+    AWS_SECRET_ACCESS_KEY=$(printf '%s' "$credentials" | jq -er .SecretAccessKey) || exit 1
+    AWS_SESSION_TOKEN=$(printf '%s' "$credentials" | jq -er .SessionToken) || exit 1
+    export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+    unset AWS_PROFILE
+    "$@"
+  )
+}
+
+# read_dns_roles_stack <environment> <zone> <read role> <role> sets dns_stack to the name of the
+# stack that dns-roles.sh made for a zone's roles, and dns_stack_json to what it is, read with the
+# role. The script has the same name for the stack, and the same regions.
+dns_stack=
+dns_stack_json=
+read_dns_roles_stack() {
+  local region errors said
+  dns_stack=rdk-dns-$(printf '%s' "${3##*/}" | LC_ALL=C sed 's/[^A-Za-z0-9]/-/g')
+  case $3 in
+    arn:aws-us-gov:*) region=us-gov-west-1 ;;
+    arn:aws-cn:*) region=cn-north-1 ;;
+    *) region=us-east-1 ;;
+  esac
+  errors=$(mktemp) || die "could not create a temporary file"
+  if ! dns_stack_json=$(as_role "$4" aws cloudformation describe-stacks --region "$region" --stack-name "$dns_stack" --output json 2>"$errors"); then
+    said=$(<"$errors")
+    rm -f -- "$errors"
+    die "cannot read the stack $dns_stack through the role $4, for dns_zones.$2 of environment $1. If the role is not there yet, or does not trust this environment, someone with access to its account must run rdk-managed/bootstrap/dns-roles.sh. If this environment's roles may not take it on, an administrator must run rdk-managed/bootstrap/$(deploy_get "$1" account_name)/bootstrap.sh. If the roles are your own, put the zone_id in rdk/deployments/$deployment_name.yaml. AWS said: $said"
+  fi
+  rm -f -- "$errors"
 }
 
 # deploy_reviewers_count <environment> prints how many reviewers the
@@ -539,7 +793,7 @@ require_definition() {
   bad=$(jq -r --arg e "$1" '
     [.environments[] | select(.name == $e)][0] as $x
     | if [$x | .. | strings | select(test("[\u0000-\u001f\u007f]"))] | length > 0 then "control"
-      elif ([$x.type, $x.account_name, $x.state_key, $x.stack, $x.roles_template_sha256, $x.plan_role, $x.apply_role, $x.role_path, $x.role_boundary] | all(type == "string")) | not then "type"
+      elif ([$x.type, $x.account_name, $x.state_key, $x.stack, $x.roles_template_sha256, $x.plan_role, $x.apply_role, $x.role_path, $x.role_boundary, $x.parameter_path, $x.published_path, $x.project_published_path] | all(type == "string")) | not then "type"
       elif ($x.roles_version | type == "number" and (tostring | test("^[1-9][0-9]{0,8}\\z"))) | not then "type"
       else "" end' "$environments_json")
   case $bad in
@@ -559,14 +813,26 @@ deployment_shape_bad() {
   jq -r --arg e "$1" '
     .environments[$e] as $x
     | def bad($v; $re): ($v | type != "string" or (test($re) | not));
+      def zone_is_bad:
+        "^[a-z0-9-]+(\\.[a-z0-9-]+)+\\z" as $name
+        | "^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=.@_/-]+\\z" as $role
+        | type != "object" or (.names | type) != "object" or bad(.zone_id; "^(Z[A-Z0-9]{1,31})?\\z")
+          or (if .type == "none" then .names != {}
+              elif .type | IN("route53", "managed", "by-role") then
+                bad(.domain; $name) or any(.names[]; bad(.; $name))
+                or (.type == "by-role" and (bad(.read_role; $role) or bad(.write_role; $role) or .read_role == .write_role))
+              else true end);
       if bad(.state_profile; "^[a-z0-9-]+@[0-9]+\\z") then "state_profile"
       elif bad($x.account; "^[0-9]{12}\\z") then "account"
       elif bad($x.account_name; "^[a-z]([a-z0-9-]*[a-z0-9])?\\z") then "account_name"
       elif bad($x.region; "^[a-z0-9-]+\\z") then "region"
+      elif $x.alarm_topic != "" and bad($x.alarm_topic; "^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+\\z") then "alarm_topic"
       elif bad($x.state_bucket; "^[a-z0-9][a-z0-9.-]*\\z") then "state_bucket"
       elif bad($x.plan_role_arn; "^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+\\z") then "plan_role_arn"
       elif bad($x.apply_role_arn; "^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+\\z") then "apply_role_arn"
       elif ($x.reviewers | type == "array" and all(type == "string")) | not then "reviewers"
+      elif ($x.dns_zones // {} | type) != "object" then "dns_zones"
+      elif [$x.dns_zones // {} | to_entries[] | select((.key | bad(.; "^[a-z][a-z0-9-]*\\z")) or (.value | zone_is_bad))] != [] then "dns_zones"
       else "" end' "$deployment_json"
 }
 
@@ -575,20 +841,24 @@ deployment_shape_bad() {
 # nothing when all are: plan_role and apply_role in environments.json, which the
 # naming policy chose, as the roles stack's parameters and as ARNs in the
 # environment's own account and partition (the generator's RoleARN); and
-# role_path and role_boundary, as the stack's parameters, which are the limits of
-# what the apply role may create. The
+# role_path, role_boundary and the three paths of parameters, as the stack's parameters,
+# which are the limits of what the apply role may create and both may read. The
 # deployment is data from a pull request, and these roles are what the jobs
 # assume. The shape of every value was checked first, by require_definition and
 # deployment_shape_bad. A deployment whose
 # stack_parameters lack one of them is left to check-bootstrap.sh, which compares
 # them with the deployed stack's exactly.
 deployment_roles_bad() {
-  local plan apply path boundary
+  local plan apply path boundary parameters published project_published
   plan=$(env_get "$1" plan_role) || return 1
   apply=$(env_get "$1" apply_role) || return 1
   path=$(env_get "$1" role_path) || return 1
   boundary=$(env_get "$1" role_boundary) || return 1
-  jq -r --arg e "$1" --arg plan "$plan" --arg apply "$apply" --arg path "$path" --arg boundary "$boundary" '
+  parameters=$(env_get "$1" parameter_path) || return 1
+  published=$(env_get "$1" published_path) || return 1
+  project_published=$(env_get "$1" project_published_path) || return 1
+  jq -r --arg e "$1" --arg plan "$plan" --arg apply "$apply" --arg path "$path" --arg boundary "$boundary" --arg parameters "$parameters" \
+    --arg published "$published" --arg project_published "$project_published" '
     .environments[$e] as $x
     | ($x.region | if startswith("us-gov-") then "aws-us-gov" elif startswith("cn-") then "aws-cn" else "aws" end) as $part
     | ("arn:" + $part + ":iam::" + $x.account + ":role/") as $arn
@@ -596,6 +866,9 @@ deployment_roles_bad() {
       elif ($x.stack_parameters | type == "object" and has("ApplyRoleName")) and $x.stack_parameters.ApplyRoleName != $apply then "ApplyRoleName"
       elif ($x.stack_parameters | type == "object" and has("RolePath")) and $x.stack_parameters.RolePath != $path then "RolePath"
       elif ($x.stack_parameters | type == "object" and has("BoundaryPolicyName")) and $x.stack_parameters.BoundaryPolicyName != $boundary then "BoundaryPolicyName"
+      elif ($x.stack_parameters | type == "object" and has("ParameterPath")) and $x.stack_parameters.ParameterPath != $parameters then "ParameterPath"
+      elif ($x.stack_parameters | type == "object" and has("PublishedPath")) and $x.stack_parameters.PublishedPath != $published then "PublishedPath"
+      elif ($x.stack_parameters | type == "object" and has("ProjectPublishedPath")) and $x.stack_parameters.ProjectPublishedPath != $project_published then "ProjectPublishedPath"
       elif $x.plan_role_arn != ($arn + $plan) then "plan_role_arn"
       elif $x.apply_role_arn != ($arn + $apply) then "apply_role_arn"
       else "" end' "$deployment_json"

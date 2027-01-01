@@ -67,7 +67,7 @@
       "plan_role_arn": "arn:aws:iam::123456789012:role/pubtrial-prod-rdk-plan",
       "region": "ap-southeast-2",
       "reviewers": [
-        "jarrod-lowe"
+        "octocat"
       ],
       "stack_parameters": {
         "AlarmTopic": "",

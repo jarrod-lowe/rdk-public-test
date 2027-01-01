@@ -15,8 +15,6 @@ aws:
 # and, for a production environment, who must approve. To use the example, delete the
 # empty 'environments' line below, uncomment the example (remove the '# ' of each line) and edit it:
 environments:
-  dev:
-    region: ap-southeast-2
   prod:
     region: ap-southeast-2
     reviewers: [jarrod-lowe]

@@ -1,40 +1,32 @@
 {
-  "project": "pubtrial",
+  "project": "a48c0102",
   "environments": [
-    {
-      "name": "dev",
-      "type": "dev",
-      "account_name": "sandbox",
-      "state_key": "pubtrial/dev/terraform.tfstate",
-      "stack": "pubtrial-dev-rdk-bootstrap",
-      "roles_template_sha256": "82a44fb4a1ff512e4c8f7b812191159a37620c2a5259cfc12f9b58f3706beb74",
-      "roles_version": 3,
-      "plan_role": "pubtrial-dev-rdk-plan",
-      "apply_role": "pubtrial-dev-rdk-apply",
-      "role_path": "/rdk/pubtrial/dev/",
-      "role_boundary": "pubtrial-dev-rdk-boundary"
-    },
     {
       "name": "prod",
       "type": "prod",
       "account_name": "sandbox",
-      "state_key": "pubtrial/prod/terraform.tfstate",
-      "stack": "pubtrial-prod-rdk-bootstrap",
-      "roles_template_sha256": "82a44fb4a1ff512e4c8f7b812191159a37620c2a5259cfc12f9b58f3706beb74",
-      "roles_version": 3,
-      "plan_role": "pubtrial-prod-rdk-plan",
-      "apply_role": "pubtrial-prod-rdk-apply",
-      "role_path": "/rdk/pubtrial/prod/",
-      "role_boundary": "pubtrial-prod-rdk-boundary"
+      "state_key": "a48c0102/prod/terraform.tfstate",
+      "stack": "a48c0102-prod-rdk-bootstrap",
+      "roles_template_sha256": "65fded9515e1a1aa5d77da2e35be7395eaa744efd5e5c0606058ab222ee25512",
+      "roles_version": 41,
+      "plan_role": "a48c0102-prod-rdk-plan",
+      "apply_role": "a48c0102-prod-rdk-apply",
+      "role_path": "/rdk/a48c0102/prod/",
+      "role_boundary": "a48c0102-prod-rdk-boundary",
+      "parameter_path": "/a48c0102/prod/",
+      "published_path": "/published/prod/",
+      "project_published_path": "/published/prod/a48c0102/",
+      "audit": {
+        "address": "https://pqugze54ce.execute-api.ap-southeast-2.amazonaws.com/rdk",
+        "wait_seconds": 120,
+        "when_unanswered": "stop"
+      }
     }
   ],
   "all": [
-    "dev",
     "prod"
   ],
-  "first_wave": [
-    "dev"
-  ],
+  "first_wave": [],
   "production": [
     "prod"
   ]

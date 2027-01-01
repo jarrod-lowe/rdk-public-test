@@ -1,3 +1,0 @@
-kind: s3-bucket
-name: notes
-description: Notes, each with its number of words

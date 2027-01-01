@@ -4,7 +4,9 @@ Everything in this directory is deleted and rewritten by `rdk apply`.
 Edit the definitions in `rdk/` instead.
 
 If you have Lambdas, build them before deploying: run
-`go run ./rdk-managed/build` from anywhere in the module. The `build/`
+`go run ./rdk-managed/build` from anywhere in the module. In a repository
+without a `go.mod`, whose tables send events, run
+`go run rdk-managed/build/*.go` in its root instead. The `build/`
 directory holds the program's source files, and is generated too.
 
 ## Environments
@@ -13,17 +15,11 @@ Each deployment of these definitions says which AWS account every account name i
 and each environment's region and reviewers, in its own file under
 `rdk/deployments/`; they are not listed here.
 
-### dev
-
-- Type: dev
-- Account name: `sandbox`
-- Description: Development
-
 ### prod
 
 - Type: prod
 - Account name: `sandbox`
-- Description: Production
+- Description: The live test of the audit report, in production
 
 ## Deployments
 
@@ -125,46 +121,43 @@ The project's name is in all of them, and AWS cannot rename anything. So `rdk ap
 to change it, or an environment's account, region or state prefix, after the first apply. If
 nothing is deployed yet, run `rdk apply --allow-renames`.
 
-### notes
+### files
 
-- dev
-  - bucket: `pubtrial-dev-notes-{account}-{region}-an`
 - prod
-  - bucket: `pubtrial-prod-notes-{account}-{region}-an`
+  - bucket: `a48c0102-prod-files-{account}-{region}-an`
 
 ### rdk
 
-- dev
-  - plan role: `pubtrial-dev-rdk-plan`
-  - apply role: `pubtrial-dev-rdk-apply`
-  - permissions boundary: `pubtrial-dev-rdk-boundary`
-  - bootstrap stack: `pubtrial-dev-rdk-bootstrap`
-  - path of the roles it deploys: `/rdk/pubtrial/dev/`
 - prod
-  - plan role: `pubtrial-prod-rdk-plan`
-  - apply role: `pubtrial-prod-rdk-apply`
-  - permissions boundary: `pubtrial-prod-rdk-boundary`
-  - bootstrap stack: `pubtrial-prod-rdk-bootstrap`
-  - path of the roles it deploys: `/rdk/pubtrial/prod/`
+  - plan role: `a48c0102-prod-rdk-plan`
+  - apply role: `a48c0102-prod-rdk-apply`
+  - permissions boundary: `a48c0102-prod-rdk-boundary`
+  - read policy: `a48c0102-prod-rdk-read`
+  - deploy policy: `a48c0102-prod-rdk-deploy`
+  - web policy: `a48c0102-prod-rdk-web`
+  - events policy: `a48c0102-prod-rdk-events`
+  - settings policy: `a48c0102-prod-rdk-settings`
+  - services policy: `a48c0102-prod-rdk-services`
+  - bootstrap stack: `a48c0102-prod-rdk-bootstrap`
+  - path of the roles it deploys: `/rdk/a48c0102/prod/`
+  - path of its SSM parameters: `/a48c0102/prod/`
+  - path of the addresses that projects publish for each other: `/published/prod/`
+  - path of the addresses that it publishes: `/published/prod/a48c0102/`
 
-### save-note
+## Audit report
 
-- dev
-  - function: `pubtrial-dev-save-note`
-  - execution role: `pubtrial-dev-save-note`
-  - log group: `/pubtrial/dev/save-note`
-- prod
-  - function: `pubtrial-prod-save-note`
-  - execution role: `pubtrial-prod-save-note`
-  - log group: `/pubtrial/prod/save-note`
+The pipeline sends a full report of this project to the system below, and that can refuse a deployment before anything
+changes. `rdk audit` shows on your own machine what is less safe than rdk's own defaults, and
+`rdk audit --log-format=jsonl` has the whole report. The system is asked three times for each environment:
 
-## Settings from policies
+- **On a pull request.** The plan is still shown. If the system refuses, the job fails.
+- **Before a deployment,** and for production after the reviewers approve. If the system refuses, nothing is changed.
+- **After it,** to say how it went. That never fails a deployment.
 
-A `kind: policy` in `rdk/` says what a size means in each type of environment, and what
-holds where a definition says nothing. A value in a definition comes before a default.
+Its messages are on the run, and in the run's summary. The report names every weak point that rdk knows of, and the
+account numbers.
 
-- `save-note`: `memory_mb` is 128 in `dev`, 256 in `prod` (size `small`, from `rdk/sizes.yaml`)
-- `save-note`: `log_retention_days` is 7 in `dev`, 365 in `prod` (a default, from `rdk/house.yaml`)
+- `prod`: `https://pqugze54ce.execute-api.ap-southeast-2.amazonaws.com/rdk` (place `test`, from `rdk/audit.yaml`, by a default). It waits up to 120 seconds (rdk's default). Without a decision in that time: stop (rdk's default)
 
 ## Bootstrap
 
@@ -244,8 +237,8 @@ blocks, an apply, and an apply waits up to ten minutes for the lock.
 Pull requests from forks, and runs that Dependabot starts, get no AWS credentials, so
 their plans are skipped with a notice. A run of Dependabot's then fails, whatever it
 changes: new versions in `go.mod` alone deploy the Lambdas again, and nobody has seen a
-plan. Push a commit to its branch (an empty one is fine: `git commit --allow-empty`), which
-makes the run yours. Read the plan, then merge.
+plan. Push a commit to its branch, which can be empty, and the run is yours: the error of the
+`check` job has the commands. Read the plan, then merge.
 
 A production environment's reviewers are set in GitHub, not in the workflow, so
 the apply fails before taking any credentials if GitHub's environment lacks the
@@ -282,9 +275,6 @@ your definitions: `rdk apply` writes the list, `rdk-managed/pipeline/checks.json
 Those of Go also run whenever git tracks a `go.mod` outside `rdk-managed/`, and
 `terraform` whenever there is a `terraform/` directory. The list is:
 
-- `go-lint`: golangci-lint finds no usual mistakes in the Go code, security among them, and gofmt nothing to change. It needs Go. Your settings: `.golangci.yml`. To accept a finding: `//nolint:<linter> // <reason>` at the end of the line.
-- `go-test`: every Go module that git tracks, outside `testdata` and `vendor`, builds, and its tests pass with the race detector. `go mod tidy` has nothing to change, and the downloaded modules are those in `go.sum`. It needs Go and a C compiler.
-- `go-vuln`: the Go code reaches no known vulnerability, in a dependency or in Go itself, says govulncheck. It needs Go. To accept one for now: a line in `.govulncheck-accept`, below.
 - `hook-check`: your own, `hooks/check`. Until you write one it does nothing.
 - `markdown`: rumdl finds no mistakes in the Markdown files, or in the links in them to files and headings here. Your settings: `.rumdl.toml`. To accept a finding: `<!-- rumdl-disable-next-line MD000 -->` on the line before, and the reason in a comment above that.
 - `secrets`: betterleaks finds no passwords, tokens or private keys in any commit that led to this one. What was removed later counts, as the history still has it. On your computer it also looks in what is not committed. Your settings: `.betterleaks.toml`. To accept a finding: its fingerprint on a line in `.betterleaksignore`, and the reason on the line before, after a `#`.
@@ -309,31 +299,20 @@ has the hash that is there. On your computer they are kept in `~/.cache/rdk/tool
 you can delete at any time. A tool of yours, of another version, is not used, so that the
 results are the same everywhere.
 
-### Vulnerabilities
-
-`go-vuln` can fail with no change to the code, as vulnerabilities become known every day.
-Raise the version of the dependency, or of Go in `go.mod`, as it says. If that is not
-possible yet, accept it with a line in `.govulncheck-accept`, a file of yours in the root:
-its id, the last day that you accept it, and the reason.
-
-```text
-GO-2026-1234 2026-12-31 there is no release with the fix yet
-```
-
-After that day the check fails again. A line without a date or a reason is an error.
-
 ### The weekly run
 
 `.github/workflows/rdk-security.yml` runs every week, early on Tuesday in New Zealand, and
-when you start it in the **Actions** tab. rdk owns the file, like `rdk.yml`. It has three
+when you start it in the **Actions** tab. rdk owns the file, like `rdk.yml`. It has four
 jobs:
 
 - `go-vuln` is the check of that name. Vulnerabilities become known with no change to the
   code. With no Go code it passes.
+- `ts-vuln` is the check of that name, for the npm packages of TypeScript apps. With none it
+  passes.
 - `vulnerable-actions` fails if an action that a workflow uses has a known vulnerability,
   which Dependabot's alerts do not see when a hash is pinned. If the action is in a workflow
   of yours, raise it. If it is in one of rdk's files, upgrade rdk. It cannot tell for a hash
-  that no version of the action has.
+  that no version of the action has, and does not look in a job with `if: false`.
 - `rdk-release` keeps an issue open while there is a newer release of rdk, with the commands
   to upgrade, and closes it when you have upgraded. If you close it yourself, the next run
   opens another. If issues are switched off, or GitHub does not answer, it says so and
@@ -363,7 +342,8 @@ note when it runs and left
 alone, and they also allow deployments, so "only from `main`" holds only
 while there are none.
 It does not set a wait timer, and one set by hand is kept
-(it changes nothing else). It is safe to run again.
+(it changes nothing else). It is safe to run again, and does all this without a question,
+with or without `--yes`.
 
 An administrator of the repository runs it, with the GitHub CLI (`gh`)
 signed in as themselves, from a clone of the repository: before the first pull request
@@ -389,8 +369,8 @@ Then `github.sh` runs `protect.sh`, which protects `main` with a ruleset called
 `rdk: main`: it changes only by a pull request, the check `rdk-checks` has to
 pass, and nobody can force-push or delete it, administrators included. No approval
 is asked for, as GitHub lets nobody approve their own pull request. It shows what it
-will change, and asks; without a terminal, `--allow-protection` says that a person
-has approved it. To run it again is safe. It keeps how many approvals the ruleset
+will change, and asks. With `github.sh --yes`, or `--allow-protection` for this alone, it
+shows that and does not ask. To run it again is safe. It keeps how many approvals the ruleset
 asks for, its other settings for pull requests, and who can bypass it. Put rules of
 your own in a ruleset of your own: it leaves those alone.
 
@@ -438,8 +418,8 @@ Last, `github.sh` runs `security.sh`, which switches on GitHub's own security fe
   workflow of your own, that is left alone;
 - **private vulnerability reporting**: people can tell you of a vulnerability in private.
 
-It shows what it will change, and asks; without a terminal, `--allow-security` says that a
-person has approved it. It never switches one off. A private repository has only the
+It shows what it will change, and asks. With `github.sh --yes`, or `--allow-security` for this
+alone, it shows that and does not ask. It never switches one off. A private repository has only the
 first, unless you pay GitHub for more: the script names those that are not available, and
 does not count them as a failure. In a new repository CodeQL may start only when there is
 code on `main`. Run it again if you make the repository public.
@@ -476,7 +456,9 @@ root, and a non-zero exit fails the job.
 - `hooks/post-build`: in the build job, after they are built.
 - `hooks/pre-plan`: in each environment's plan job, before terraform plans.
 - `hooks/pre-apply`: in each environment's apply job, before terraform applies.
-- `hooks/post-apply`: in each environment's apply job, after a successful apply.
+- `hooks/post-apply`: in each environment's apply job, after a successful apply. For tests
+  of what was deployed, use the kind `deploy-tests`: this hook has the deploy role, which
+  cannot call your APIs or functions.
 
 The check and build hooks run once for all environments, so they have no environment
 variables and no AWS credentials. The plan and apply hooks see
@@ -484,7 +466,8 @@ variables and no AWS credentials. The plan and apply hooks see
 number), `RDK_ACCOUNT_NAME` and `RDK_REGION`, and the job's AWS credentials
 are active: the plan role's, which is read-only, in `pre-plan`; the apply
 role's in `pre-apply` and `post-apply`. That one can also change this project's
-and environment's own Lambda functions, log groups, buckets and roles, and
+and environment's own Lambda functions, log groups, buckets, vector buckets, tables, queues, HTTP APIs, live updates, event buses, schedules, step functions and roles,
+make and delete its secrets, but not read or replace their values, and
 nothing else: a hook that writes, say, an SSM parameter gets `AccessDenied`. So
 does one that creates a role without the environment's IAM path, permissions
 boundary and tags.
@@ -535,14 +518,15 @@ registry, which this lock file does not cover, so it refuses to initialise with
 `-lockfile=readonly`.
 
 Set `deployment` to the path of your deployment's JSON and `env` to one of:
-`dev`, `prod`.
+`prod`.
 
 ```sh
 deployment="$(git rev-parse --show-toplevel)/rdk-managed/deployments/<host>/<owner>/<repo>.json"
 env=<environment>
 
+cd "$(git rev-parse --show-toplevel)/rdk-managed/terraform"
 vars=$(mktemp -d)/deployment.tfvars.json
-jq -e --arg e "$env" '{deployment: {account: .environments[$e].account, region: .environments[$e].region}}' "$deployment" >"$vars"
+jq -e --arg e "$env" '(.repository | split("/")) as $r | {deployment: {account: .environments[$e].account, region: .environments[$e].region, alarm_topic: .environments[$e].alarm_topic, repository: {owner: $r[0], owner_id: .owner_id, name: $r[1], id: .repository_id}}}' "$deployment" >"$vars"
 terraform init -lockfile=readonly -reconfigure -backend-config=backend.s3.tfbackend \
   "-backend-config=bucket=$(jq -er --arg e "$env" '.environments[$e].state_bucket' "$deployment")" \
   "-backend-config=region=$(jq -er --arg e "$env" '.environments[$e].region' "$deployment")"
@@ -550,19 +534,8 @@ terraform workspace select -or-create "$env"
 terraform apply "-var-file=environments/$env.tfvars.json" "-var-file=$vars"
 ```
 
-## Connections
+When it is done, go back to where you were:
 
-### notes (s3-bucket)
-
-Connected from:
-
-- save-note (lambda)
-  - Settings: `profile: read-write`
-
-### save-note (lambda)
-
-Connects to:
-
-- notes (s3-bucket)
-  - Settings: `profile: read-write`
-  - Receives: `NOTES_BUCKET_ARN`, `NOTES_BUCKET_NAME`
+```sh
+cd -
+```

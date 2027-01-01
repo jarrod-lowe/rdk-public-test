@@ -1,6 +1,0 @@
-kind: policy
-name: house
-description: What holds unless a definition says otherwise
-defaults:
-  lambda:
-    log_retention_days: { default: 7, prod: 365 }

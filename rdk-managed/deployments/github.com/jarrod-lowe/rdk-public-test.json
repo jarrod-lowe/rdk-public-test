@@ -17,49 +17,46 @@
     "sandbox": "385898312997"
   },
   "environments": {
-    "dev": {
-      "account": "385898312997",
-      "account_name": "sandbox",
-      "apply_role_arn": "arn:aws:iam::385898312997:role/pubtrial-dev-rdk-apply",
-      "plan_role_arn": "arn:aws:iam::385898312997:role/pubtrial-dev-rdk-plan",
-      "region": "ap-southeast-2",
-      "reviewers": [],
-      "stack_parameters": {
-        "ApplyRoleName": "pubtrial-dev-rdk-apply",
-        "BoundaryPolicyName": "pubtrial-dev-rdk-boundary",
-        "Environment": "dev",
-        "PlanRoleName": "pubtrial-dev-rdk-plan",
-        "Project": "pubtrial",
-        "RepositoryId": "1513310427",
-        "RepositoryName": "rdk-public-test",
-        "RepositoryOwner": "jarrod-lowe",
-        "RepositoryOwnerId": "41766555",
-        "RolePath": "/rdk/pubtrial/dev/",
-        "StateBucket": "rdk-terraform-state-385898312997-ap-southeast-2-an"
-      },
-      "state_bucket": "rdk-terraform-state-385898312997-ap-southeast-2-an"
-    },
     "prod": {
       "account": "385898312997",
       "account_name": "sandbox",
-      "apply_role_arn": "arn:aws:iam::385898312997:role/pubtrial-prod-rdk-apply",
-      "plan_role_arn": "arn:aws:iam::385898312997:role/pubtrial-prod-rdk-plan",
+      "alarm_topic": "",
+      "apply_role_arn": "arn:aws:iam::385898312997:role/a48c0102-prod-rdk-apply",
+      "dns_zones": {},
+      "plan_role_arn": "arn:aws:iam::385898312997:role/a48c0102-prod-rdk-plan",
       "region": "ap-southeast-2",
       "reviewers": [
         "jarrod-lowe"
       ],
       "stack_parameters": {
-        "ApplyRoleName": "pubtrial-prod-rdk-apply",
-        "BoundaryPolicyName": "pubtrial-prod-rdk-boundary",
+        "AlarmTopic": "",
+        "ApplyRoleName": "a48c0102-prod-rdk-apply",
+        "BoundaryPolicyName": "a48c0102-prod-rdk-boundary",
+        "CertificateNames": "none.invalid",
+        "DeployPolicyName": "a48c0102-prod-rdk-deploy",
+        "DnsNames": "none.invalid",
+        "DnsProofNames": "_none.none.invalid",
+        "DnsReadRoles": "arn:aws:iam::000000000000:role/none",
+        "DnsWriteRoles": "arn:aws:iam::000000000000:role/none",
+        "DnsZoneArns": "arn:aws:route53:::hostedzone/NONE",
+        "DnsZoneIds": "none",
         "Environment": "prod",
-        "PlanRoleName": "pubtrial-prod-rdk-plan",
-        "Project": "pubtrial",
+        "EventsPolicyName": "a48c0102-prod-rdk-events",
+        "ParameterPath": "/a48c0102/prod/",
+        "PlanRoleName": "a48c0102-prod-rdk-plan",
+        "Project": "a48c0102",
+        "ProjectPublishedPath": "/published/prod/a48c0102/",
+        "PublishedPath": "/published/prod/",
+        "ReadPolicyName": "a48c0102-prod-rdk-read",
         "RepositoryId": "1513310427",
         "RepositoryName": "rdk-public-test",
         "RepositoryOwner": "jarrod-lowe",
         "RepositoryOwnerId": "41766555",
-        "RolePath": "/rdk/pubtrial/prod/",
-        "StateBucket": "rdk-terraform-state-385898312997-ap-southeast-2-an"
+        "RolePath": "/rdk/a48c0102/prod/",
+        "ServicesPolicyName": "a48c0102-prod-rdk-services",
+        "SettingsPolicyName": "a48c0102-prod-rdk-settings",
+        "StateBucket": "rdk-terraform-state-385898312997-ap-southeast-2-an",
+        "WebPolicyName": "a48c0102-prod-rdk-web"
       },
       "state_bucket": "rdk-terraform-state-385898312997-ap-southeast-2-an"
     }

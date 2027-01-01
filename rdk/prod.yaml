@@ -1,5 +1,5 @@
 kind: environment
 name: prod
-description: Production
+description: The live test of the audit report, in production
 type: prod
 account: sandbox

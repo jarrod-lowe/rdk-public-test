@@ -7,12 +7,15 @@
       "account_name": "sandbox",
       "state_key": "pubtrial/dev/terraform.tfstate",
       "stack": "pubtrial-dev-rdk-bootstrap",
-      "roles_template_sha256": "82a44fb4a1ff512e4c8f7b812191159a37620c2a5259cfc12f9b58f3706beb74",
-      "roles_version": 3,
+      "roles_template_sha256": "65fded9515e1a1aa5d77da2e35be7395eaa744efd5e5c0606058ab222ee25512",
+      "roles_version": 41,
       "plan_role": "pubtrial-dev-rdk-plan",
       "apply_role": "pubtrial-dev-rdk-apply",
       "role_path": "/rdk/pubtrial/dev/",
-      "role_boundary": "pubtrial-dev-rdk-boundary"
+      "role_boundary": "pubtrial-dev-rdk-boundary",
+      "parameter_path": "/pubtrial/dev/",
+      "published_path": "/published/dev/",
+      "project_published_path": "/published/dev/pubtrial/"
     },
     {
       "name": "prod",
@@ -20,12 +23,17 @@
       "account_name": "sandbox",
       "state_key": "pubtrial/prod/terraform.tfstate",
       "stack": "pubtrial-prod-rdk-bootstrap",
-      "roles_template_sha256": "82a44fb4a1ff512e4c8f7b812191159a37620c2a5259cfc12f9b58f3706beb74",
-      "roles_version": 3,
+      "roles_template_sha256": "65fded9515e1a1aa5d77da2e35be7395eaa744efd5e5c0606058ab222ee25512",
+      "roles_version": 41,
       "plan_role": "pubtrial-prod-rdk-plan",
       "apply_role": "pubtrial-prod-rdk-apply",
       "role_path": "/rdk/pubtrial/prod/",
-      "role_boundary": "pubtrial-prod-rdk-boundary"
+      "role_boundary": "pubtrial-prod-rdk-boundary",
+      "parameter_path": "/pubtrial/prod/",
+      "published_path": "/published/prod/",
+      "project_published_path": "/published/prod/pubtrial/",
+      "missing_reviewers": "warn",
+      "different_reviewers": "warn"
     }
   ],
   "all": [

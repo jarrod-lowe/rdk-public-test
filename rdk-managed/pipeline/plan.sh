@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # plan.sh <environment>: plans one environment and writes a summary of the
 # changes (never the plan itself, which can hold sensitive values) to
-# $RUNNER_TEMP/rdk-plan-<environment>.md.
+# $RUNNER_TEMP/rdk-plan-<environment>.md. After that, it fails if a deployment would
+# refuse the plan (check-records.sh, check-dashboards.sh and check-deletions.sh).
+#
+# Before all that, it gets the settings of the web apps, and checks them (app-settings.sh). So a
+# pull request fails if a deployment could not have them.
 #
 # When the environment has no state yet (its first plan), the plan runs against
 # an empty local state, in this job's working copy only, and shows what the
@@ -25,14 +29,22 @@ tf="$repo_root/rdk-managed/terraform"
 # The account and region the provider's guard allows come from the deployment's
 # JSON, in a variables file passed after the environment's.
 deployment_vars="$tmp/rdk-deployment-$name.tfvars.json"
-write_deployment_vars "$name" "$deployment_vars"
+write_deployment_vars "$name" "$deployment_vars" read
+# Both hold the whole plan, which can have sensitive values.
+plan="$tmp/rdk-plan-$name.tfplan"
+plan_json="$tmp/rdk-plan-$name.json"
+settings=$(mktemp -d "$tmp/rdk-app-settings.XXXXXX")
+trap 'rm -rf -- "$plan" "$plan_json" "$settings"' EXIT
 
-# The plan role also has ReadOnlyAccess (s3:List* and s3:Get*, not conditioned
-# on a prefix), so a HeadObject on a missing key would likely answer 404. The
-# listing is used because it gives an exact-key answer (the state exists only
-# if the exact key is listed; a near miss such as the lock file or a backup is
-# not the state), and because it fails clearly on a missing bucket. Any error
-# fails the job.
+"$here/app-settings.sh" "$name" "$settings"
+var_files=("-var-file=environments/$name.tfvars.json" "-var-file=$deployment_vars")
+if [ -f "$settings/app_settings.tfvars.json" ]; then var_files+=("-var-file=$settings/app_settings.tfvars.json"); fi
+
+# The plan role may list the state bucket only under the project's own prefixes,
+# so a HeadObject on a missing key would likely answer 403. The listing gives an
+# exact-key answer (the state exists only if the exact key is listed; a near miss
+# such as the lock file or a backup is not the state), and it fails clearly on a
+# missing bucket. Any error fails the job.
 first_plan=false
 err=$(mktemp)
 if ! listing=$(aws s3api list-objects-v2 --bucket "$bucket" --prefix "$key" --max-keys 1 \
@@ -58,7 +70,9 @@ if [ "$first_plan" = true ]; then
 else
   # The bucket and region are the deployment's own, from its JSON: each is one
   # argument, never joined into a string that is split or evaluated.
-  run_terraform -chdir="$tf" init -input=false -no-color -lockfile=readonly -reconfigure \
+  # TF_WORKSPACE: or init asks for the state of the workspace "default", at the top of
+  # the bucket, which the plan role may not read. This one exists, as was seen above.
+  TF_WORKSPACE=$name run_terraform -chdir="$tf" init -input=false -no-color -lockfile=readonly -reconfigure \
     "-backend-config=backend.s3.tfbackend" \
     "-backend-config=bucket=$bucket" \
     "-backend-config=region=$region"
@@ -68,7 +82,12 @@ run_terraform -chdir="$tf" workspace select -or-create "$name"
 # plan), and a pull request's plan must not wait on, or hold up, an apply on
 # main, which runs in another concurrency group.
 run_terraform -chdir="$tf" plan -input=false -no-color -lock=false \
-  "-var-file=environments/$name.tfvars.json" "-var-file=$deployment_vars" "-out=$tmp/rdk-plan-$name.tfplan"
-terraform -chdir="$tf" show -json "$tmp/rdk-plan-$name.tfplan" >"$tmp/rdk-plan-$name.json"
-"$here/plan-summary.sh" "$name" "$first_plan" "$tmp/rdk-plan-$name.json" >"$tmp/rdk-plan-$name.md"
-rm -f "$tmp/rdk-plan-$name.json" "$tmp/rdk-plan-$name.tfplan"
+  "${var_files[@]}" "-out=$plan"
+terraform -chdir="$tf" show -json "$plan" >"$plan_json"
+"$here/plan-summary.sh" "$name" "$first_plan" "$plan_json" >"$tmp/rdk-plan-$name.md"
+# All three, so that one run says all that is wrong.
+stopped=0
+"$here/check-records.sh" "$name" "$plan_json" "$deployment_vars" plan || stopped=1
+"$here/check-dashboards.sh" "$name" "$plan_json" || stopped=1
+"$here/check-deletions.sh" "$name" "$plan_json" || stopped=1
+[ "$stopped" -eq 0 ] || exit 1

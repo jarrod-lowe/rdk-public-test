@@ -22,53 +22,5 @@
         }
       }
     }
-  },
-  "module": {
-    "notes": {
-      "account_local": true,
-      "description": "Notes, each with its number of words",
-      "name": "${replace(replace(var.names[\"notes\"][\"name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
-      "source": "./modules/s3-bucket"
-    },
-    "save-note": {
-      "connection_values": {
-        "NOTES_BUCKET_ARN": "${module.notes.arn}",
-        "NOTES_BUCKET_NAME": "${module.notes.name}"
-      },
-      "description": "Counts the words of a note and keeps it in the bucket",
-      "log_group_name": "${replace(replace(var.names[\"save-note\"][\"log_group_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
-      "log_retention_days": "${var.settings[\"save-note\"][\"log_retention_days\"]}",
-      "memory_mb": "${var.settings[\"save-note\"][\"memory_mb\"]}",
-      "name": "${replace(replace(var.names[\"save-note\"][\"name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
-      "policy_statements": [
-        {
-          "actions": [
-            "s3:GetObject",
-            "s3:PutObject",
-            "s3:DeleteObject",
-            "s3:AbortMultipartUpload"
-          ],
-          "effect": "Allow",
-          "resources": [
-            "${module.notes.arn}/*"
-          ]
-        },
-        {
-          "actions": [
-            "s3:ListBucket"
-          ],
-          "effect": "Allow",
-          "resources": [
-            "${module.notes.arn}"
-          ]
-        }
-      ],
-      "role_boundary_name": "${var.roles.boundary}",
-      "role_name": "${replace(replace(var.names[\"save-note\"][\"role_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
-      "role_path": "${var.roles.path}",
-      "source": "./modules/lambda",
-      "timeout_seconds": 10,
-      "zip_path": "${path.module}/../../.rdk/build/save-note.zip"
-    }
   }
 }

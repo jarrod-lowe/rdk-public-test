@@ -1,7 +1,7 @@
 {
-  "rdk_version": "v0.3.7",
+  "rdk_version": "dev",
   "outside_files": {
-    ".github/workflows/rdk-security.yml": "eb42b455a598248fde37838e8e74c7d3e72528668149777dbfc4b62b291ab213",
-    ".github/workflows/rdk.yml": "abd3b1ff22b5f8c1aed6f7f353564f48e59532c40802f87d71eca471b9dc9228"
+    ".github/workflows/rdk-security.yml": "69855ffe95cf2f905b960717166b97a4ad1659a651417c7da376030dc7542c11",
+    ".github/workflows/rdk.yml": "a92d665382e3b1936af78a27523df0fb5b0aec355f31609bd200ecf9354240b8"
   }
 }

@@ -14,54 +14,92 @@
     }
   },
   "accounts": {
-    "sandbox": "385898312997"
+    "sandbox": "123456789012"
   },
   "environments": {
     "dev": {
-      "account": "385898312997",
+      "account": "123456789012",
       "account_name": "sandbox",
-      "apply_role_arn": "arn:aws:iam::385898312997:role/pubtrial-dev-rdk-apply",
-      "plan_role_arn": "arn:aws:iam::385898312997:role/pubtrial-dev-rdk-plan",
+      "alarm_topic": "",
+      "apply_role_arn": "arn:aws:iam::123456789012:role/pubtrial-dev-rdk-apply",
+      "dns_zones": {},
+      "plan_role_arn": "arn:aws:iam::123456789012:role/pubtrial-dev-rdk-plan",
       "region": "ap-southeast-2",
       "reviewers": [],
       "stack_parameters": {
+        "AlarmTopic": "",
         "ApplyRoleName": "pubtrial-dev-rdk-apply",
         "BoundaryPolicyName": "pubtrial-dev-rdk-boundary",
+        "CertificateNames": "none.invalid",
+        "DeployPolicyName": "pubtrial-dev-rdk-deploy",
+        "DnsNames": "none.invalid",
+        "DnsProofNames": "_none.none.invalid",
+        "DnsReadRoles": "arn:aws:iam::000000000000:role/none",
+        "DnsWriteRoles": "arn:aws:iam::000000000000:role/none",
+        "DnsZoneArns": "arn:aws:route53:::hostedzone/NONE",
+        "DnsZoneIds": "none",
         "Environment": "dev",
+        "EventsPolicyName": "pubtrial-dev-rdk-events",
+        "ParameterPath": "/pubtrial/dev/",
         "PlanRoleName": "pubtrial-dev-rdk-plan",
         "Project": "pubtrial",
+        "ProjectPublishedPath": "/published/dev/pubtrial/",
+        "PublishedPath": "/published/dev/",
+        "ReadPolicyName": "pubtrial-dev-rdk-read",
         "RepositoryId": "1513310427",
         "RepositoryName": "rdk-public-test",
         "RepositoryOwner": "jarrod-lowe",
         "RepositoryOwnerId": "41766555",
         "RolePath": "/rdk/pubtrial/dev/",
-        "StateBucket": "rdk-terraform-state-385898312997-ap-southeast-2-an"
+        "ServicesPolicyName": "pubtrial-dev-rdk-services",
+        "SettingsPolicyName": "pubtrial-dev-rdk-settings",
+        "StateBucket": "rdk-terraform-state-123456789012-ap-southeast-2-an",
+        "WebPolicyName": "pubtrial-dev-rdk-web"
       },
-      "state_bucket": "rdk-terraform-state-385898312997-ap-southeast-2-an"
+      "state_bucket": "rdk-terraform-state-123456789012-ap-southeast-2-an"
     },
     "prod": {
-      "account": "385898312997",
+      "account": "123456789012",
       "account_name": "sandbox",
-      "apply_role_arn": "arn:aws:iam::385898312997:role/pubtrial-prod-rdk-apply",
-      "plan_role_arn": "arn:aws:iam::385898312997:role/pubtrial-prod-rdk-plan",
+      "alarm_topic": "",
+      "apply_role_arn": "arn:aws:iam::123456789012:role/pubtrial-prod-rdk-apply",
+      "dns_zones": {},
+      "plan_role_arn": "arn:aws:iam::123456789012:role/pubtrial-prod-rdk-plan",
       "region": "ap-southeast-2",
       "reviewers": [
         "jarrod-lowe"
       ],
       "stack_parameters": {
+        "AlarmTopic": "",
         "ApplyRoleName": "pubtrial-prod-rdk-apply",
         "BoundaryPolicyName": "pubtrial-prod-rdk-boundary",
+        "CertificateNames": "none.invalid",
+        "DeployPolicyName": "pubtrial-prod-rdk-deploy",
+        "DnsNames": "none.invalid",
+        "DnsProofNames": "_none.none.invalid",
+        "DnsReadRoles": "arn:aws:iam::000000000000:role/none",
+        "DnsWriteRoles": "arn:aws:iam::000000000000:role/none",
+        "DnsZoneArns": "arn:aws:route53:::hostedzone/NONE",
+        "DnsZoneIds": "none",
         "Environment": "prod",
+        "EventsPolicyName": "pubtrial-prod-rdk-events",
+        "ParameterPath": "/pubtrial/prod/",
         "PlanRoleName": "pubtrial-prod-rdk-plan",
         "Project": "pubtrial",
+        "ProjectPublishedPath": "/published/prod/pubtrial/",
+        "PublishedPath": "/published/prod/",
+        "ReadPolicyName": "pubtrial-prod-rdk-read",
         "RepositoryId": "1513310427",
         "RepositoryName": "rdk-public-test",
         "RepositoryOwner": "jarrod-lowe",
         "RepositoryOwnerId": "41766555",
         "RolePath": "/rdk/pubtrial/prod/",
-        "StateBucket": "rdk-terraform-state-385898312997-ap-southeast-2-an"
+        "ServicesPolicyName": "pubtrial-prod-rdk-services",
+        "SettingsPolicyName": "pubtrial-prod-rdk-settings",
+        "StateBucket": "rdk-terraform-state-123456789012-ap-southeast-2-an",
+        "WebPolicyName": "pubtrial-prod-rdk-web"
       },
-      "state_bucket": "rdk-terraform-state-385898312997-ap-southeast-2-an"
+      "state_bucket": "rdk-terraform-state-123456789012-ap-southeast-2-an"
     }
   },
   "owner_id": "41766555",

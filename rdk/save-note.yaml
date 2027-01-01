@@ -1,9 +1,0 @@
-kind: lambda
-name: save-note
-description: Counts the words of a note and keeps it in the bucket
-input: { type: Note }
-output: { type: Saved }
-size: small
-connections:
-  notes:
-    - { profile: read-write }

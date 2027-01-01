@@ -5,8 +5,9 @@
 # bucket and the GitHub OIDC provider, then each environment's plan and apply
 # roles. Run it with administrator credentials for this account (for example
 # AWS_PROFILE=<profile> ./bootstrap.sh [<host>/<owner>/<repo>]), from a branch
-# whose changes you have reviewed. It is safe to run again, and it never
-# deletes anything. When the repository's own Terraform needs permissions that a
+# whose changes you have reviewed. It is safe to run again. The one thing that it
+# can delete is the topic for alarms that older versions of rdk made, rdk-alarms: only
+# if no alarm sends to it, and only after it asked. When the repository's own Terraform needs permissions that a
 # roles stack does not have, or no longer needs some that it has, it shows them
 # and asks. The branch that this is in could have changed this script and what it
 # shows. So first run your own copy of rdk on the branch (rdk apply), see that
@@ -29,14 +30,19 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 ACCOUNT_NAME=sandbox
 PROJECT=pubtrial
+# Where in the state bucket the roles' templates go. No project's roles can write there.
+TEMPLATE_PREFIX=_rdk/templates/pubtrial
 # The environments this account hosts, as "environment roles-stack".
 ROLES=(
   'dev pubtrial-dev-rdk-bootstrap'
   'prod pubtrial-prod-rdk-bootstrap'
 )
-# The names of their roles, the IAM path of the roles that Terraform creates,
-# and those roles' permissions boundary, as the naming policy chose them.
-ROLE_NAMES='{"dev":{"plan":"pubtrial-dev-rdk-plan","apply":"pubtrial-dev-rdk-apply","path":"/rdk/pubtrial/dev/","boundary":"pubtrial-dev-rdk-boundary"},"prod":{"plan":"pubtrial-prod-rdk-plan","apply":"pubtrial-prod-rdk-apply","path":"/rdk/pubtrial/prod/","boundary":"pubtrial-prod-rdk-boundary"}}'
+# The names of their roles, the IAM path of the roles that Terraform creates, those
+# roles' permissions boundary, the policies of what the plan and apply roles may
+# read, and the managed policies of the apply role alone, as the naming policy chose them.
+ROLE_NAMES='{"dev":{"plan":"pubtrial-dev-rdk-plan","apply":"pubtrial-dev-rdk-apply","path":"/rdk/pubtrial/dev/","boundary":"pubtrial-dev-rdk-boundary","read":"pubtrial-dev-rdk-read","deploy":"pubtrial-dev-rdk-deploy","web":"pubtrial-dev-rdk-web","events":"pubtrial-dev-rdk-events","settings":"pubtrial-dev-rdk-settings","services":"pubtrial-dev-rdk-services","parameters":"/pubtrial/dev/","published":"/published/dev/","project_published":"/published/dev/pubtrial/"},"prod":{"plan":"pubtrial-prod-rdk-plan","apply":"pubtrial-prod-rdk-apply","path":"/rdk/pubtrial/prod/","boundary":"pubtrial-prod-rdk-boundary","read":"pubtrial-prod-rdk-read","deploy":"pubtrial-prod-rdk-deploy","web":"pubtrial-prod-rdk-web","events":"pubtrial-prod-rdk-events","settings":"pubtrial-prod-rdk-settings","services":"pubtrial-prod-rdk-services","parameters":"/pubtrial/prod/","published":"/published/prod/","project_published":"/published/prod/pubtrial/"}}'
+# The kind of what asks each dns-zone for each name.
+NAME_KINDS='{}'
 
 OIDC_HOST=token.actions.githubusercontent.com
 DEPLOYMENTS=$PWD/../../deployments
@@ -49,10 +55,23 @@ PARAMS_DIR=
 log() { printf '%s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# drop_change_set: deletes the change set that was made and not executed, if there is one. It
+# deletes no stack: a new one stays, empty, and the next run uses it.
+CHANGE_SET=
+CHANGE_REGION=
+drop_change_set() {
+  local id=$CHANGE_SET
+  CHANGE_SET=
+  [ -n "$id" ] || return 0
+  aws cloudformation delete-change-set --region "$CHANGE_REGION" --change-set-name "$id" >/dev/null ||
+    log "note: the change set $id was not deleted, for the reason above. Do not execute it" >&2
+}
+
 # The parameters, and copies of the files, are in a private temporary directory,
-# removed however the script ends.
+# removed however the script ends. So is a change set that was not executed.
 # shellcheck disable=SC2317,SC2329 # the trap runs it (its name in older versions, and in newer)
 cleanup() {
+  drop_change_set
   if [ -n "$PARAMS_DIR" ]; then
     cd /
     rm -rf -- "$PARAMS_DIR"
@@ -140,10 +159,42 @@ select_deployment() {
 # is printed, and nothing when there is none. Every pattern ends in \z, because
 # $ would also match before a trailing newline.
 read -r -d '' VALIDATE <<'JQ' || true
+def dns_name: type == "string" and test("^[a-z0-9-]+(\\.[a-z0-9-]+)+\\z");
+def dns_role: type == "string" and test("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=.@_/-]+\\z");
+# What is wrong with one zone, or nothing.
+def zone_problem:
+  if type != "object" or ([.domain, .zone_id, .read_role, .write_role] | any(type != "string")) or (.names | type != "object") or (.need_address_above | type != "array") then "is not well formed"
+  elif (.type | IN("route53", "managed", "by-role", "none") | not) then "has a type that this rdk does not know"
+  elif (.zone_id | test("^(Z[A-Z0-9]{1,31})?\\z") | not) then "has a malformed zone_id"
+  elif .type == "none" then (if .names != {} then "has names, and is of the type none" else empty end)
+  elif (.domain | dns_name | not) then "has a malformed domain"
+  elif .type == "by-role" and ([.read_role, .write_role] | all(dns_role) | not) then "has a missing or malformed role"
+  elif .type == "by-role" and .read_role == .write_role then "has the same role for reading and writing"
+  elif ([.names[], .need_address_above[]] | all(dns_name) | not) then "has a malformed name"
+  elif .type == "managed" and .zone_id != "" then "has a zone_id, and is of the type managed"
+  elif .type == "managed" and (.domain as $in | .names | any(. != $in and (endswith("." + $in) | not))) then "has a name that is not in its domain"
+  else empty end;
+# Where the record is that proves a name to AWS: 32 characters of its choice, and the name.
+def proof_name: "_????????????????????????????????." + .;
+def zones: (.dns_zones // {}) | to_entries;
+def listed($none): unique | if . == [] then $none else join(",") end;
+def zone_parameters:
+  (.region | if startswith("us-gov-") then "aws-us-gov" elif startswith("cn-") then "aws-cn" else "aws" end) as $partition
+  | ("arn:" + $partition + ":iam::000000000000:role/none") as $nobody
+  | [zones[] | .value | select(.type != "none")] as $zones
+  | [$zones[] | select(.type | IN("route53", "managed")) | .names[]] as $own
+  | {
+      CertificateNames: ([$zones[] | .names[]] | listed("none.invalid")),
+      DnsNames: ($own | listed("none.invalid")),
+      DnsProofNames: ([$own[] | proof_name] | listed("_none.none.invalid")),
+      DnsReadRoles: ([$zones[] | select(.type == "by-role") | .read_role] | listed($nobody)),
+      DnsWriteRoles: ([$zones[] | select(.type == "by-role") | .write_role] | listed($nobody))
+    };
+
 def bad($v; $re): ($v | type != "string" or (test($re) | not));
 def strs: type == "object" and all(.[]; type == "string");
 . as $d
-| ["ApplyRoleName", "BoundaryPolicyName", "Environment", "PlanRoleName", "Project", "RepositoryId", "RepositoryName", "RepositoryOwner", "RepositoryOwnerId", "RolePath", "StateBucket"] as $roles_keys
+| ["AlarmTopic", "ApplyRoleName", "BoundaryPolicyName", "CertificateNames", "DeployPolicyName", "DnsNames", "DnsProofNames", "DnsReadRoles", "DnsWriteRoles", "DnsZoneArns", "DnsZoneIds", "Environment", "EventsPolicyName", "ParameterPath", "PlanRoleName", "Project", "ProjectPublishedPath", "PublishedPath", "ReadPolicyName", "RepositoryId", "RepositoryName", "RepositoryOwner", "RepositoryOwnerId", "RolePath", "ServicesPolicyName", "SettingsPolicyName", "StateBucket", "WebPolicyName"] as $roles_keys
 | ["CreateOIDCProvider", "StatePrefix"] as $account_keys
 | ($d.accounts[$a]) as $num
 | ($envs | split(" ")) as $names
@@ -164,12 +215,24 @@ def strs: type == "object" and all(.[]; type == "string");
       | ($roles[$e].apply) as $apply
       | ($roles[$e].path) as $path
       | ($roles[$e].boundary) as $boundary
+      | ($roles[$e].read) as $read
+      | ($roles[$e].deploy) as $deploy
+      | ($roles[$e].web) as $web
+      | ($roles[$e].events) as $events
+      | ($roles[$e].settings) as $settings
+      | ($roles[$e].services) as $services
+      | ($roles[$e].parameters) as $parameters
+      | ($roles[$e].published) as $published
+      | ($roles[$e].project_published) as $project_published
       | (select(($x | type) != "object") | "has no environment " + $e),
         (select($x.account_name != $a) | "has the environment " + $e + " in another account name"),
         (select($x.account != $num) | "has the environment " + $e + " with a number other than the account's"),
         (select(bad($x.region; "^[a-z0-9-]+\\z")) | "has a missing or malformed region for the environment " + $e),
+        (select(bad($x.alarm_topic; "^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]+\\z") and $x.alarm_topic != "") | "has a missing or malformed alarm_topic for the environment " + $e),
+        (select($x.alarm_topic != "" and ($x.alarm_topic | split(":")[3]) != $x.region) | "has alarm_topic for the environment " + $e + " in another region"),
         (select(($x.stack_parameters | strs) | not) | "has stack_parameters for the environment " + $e + " that are not all strings"),
         (select((($x.stack_parameters | keys) - $roles_keys | length) > 0) | "has stack_parameters for the environment " + $e + " with a parameter the roles template does not take"),
+        (select($x.stack_parameters.AlarmTopic != $x.alarm_topic) | "has AlarmTopic for the environment " + $e + " that is not its alarm_topic"),
         (select($x.stack_parameters.RepositoryId != $d.repository_id) | "has RepositoryId for the environment " + $e + " that is not its repository_id"),
         (select($x.stack_parameters.RepositoryOwnerId != $d.owner_id) | "has RepositoryOwnerId for the environment " + $e + " that is not its owner_id"),
         (select(($x.stack_parameters.RepositoryOwner + "/" + $x.stack_parameters.RepositoryName) != $d.repository) | "has RepositoryOwner and RepositoryName for the environment " + $e + " that are not its repository"),
@@ -180,6 +243,19 @@ def strs: type == "object" and all(.[]; type == "string");
         (select($x.stack_parameters.ApplyRoleName != $apply) | "has ApplyRoleName for the environment " + $e + " that is not " + $apply),
         (select($x.stack_parameters.RolePath != $path) | "has RolePath for the environment " + $e + " that is not " + $path),
         (select($x.stack_parameters.BoundaryPolicyName != $boundary) | "has BoundaryPolicyName for the environment " + $e + " that is not " + $boundary),
+        (select($x.stack_parameters.ReadPolicyName != $read) | "has ReadPolicyName for the environment " + $e + " that is not " + $read),
+        (select($x.stack_parameters.DeployPolicyName != $deploy) | "has DeployPolicyName for the environment " + $e + " that is not " + $deploy),
+        (select($x.stack_parameters.WebPolicyName != $web) | "has WebPolicyName for the environment " + $e + " that is not " + $web),
+        (select($x.stack_parameters.EventsPolicyName != $events) | "has EventsPolicyName for the environment " + $e + " that is not " + $events),
+        (select($x.stack_parameters.SettingsPolicyName != $settings) | "has SettingsPolicyName for the environment " + $e + " that is not " + $settings),
+        (select($x.stack_parameters.ServicesPolicyName != $services) | "has ServicesPolicyName for the environment " + $e + " that is not " + $services),
+        (select($x.stack_parameters.ParameterPath != $parameters) | "has ParameterPath for the environment " + $e + " that is not " + $parameters),
+        (select($x.stack_parameters.PublishedPath != $published) | "has PublishedPath for the environment " + $e + " that is not " + $published),
+        (select($x.stack_parameters.ProjectPublishedPath != $project_published) | "has ProjectPublishedPath for the environment " + $e + " that is not " + $project_published),
+        (select(($x.dns_zones // {} | type) != "object") | "has malformed dns_zones for the environment " + $e),
+        ($x | zones[] | select(.key | test("^[a-z][a-z0-9-]*\\z") | not) | "has a dns zone for the environment " + $e + " whose name is not well formed"),
+        ($x | zones[] | .key as $zone | .value | zone_problem | "has a dns zone " + $zone + " for the environment " + $e + " that " + .),
+        ($x | zone_parameters | to_entries[] | select($x.stack_parameters[.key] != .value) | "has " + .key + " for the environment " + $e + " that is not what its dns_zones give"),
         (("arn:" + ($x.region | if startswith("us-gov-") then "aws-us-gov" elif startswith("cn-") then "aws-cn" else "aws" end) + ":iam::" + $num + ":role/") as $arn
           | (select($x.plan_role_arn != ($arn + $plan)) | "has plan_role_arn for the environment " + $e + " that is not " + $arn + $plan),
             (select($x.apply_role_arn != ($arn + $apply)) | "has apply_role_arn for the environment " + $e + " that is not " + $arn + $apply))),
@@ -363,7 +439,7 @@ stack_state() {
   fi
   case $out in
     REVIEW_IN_PROGRESS) STACK_STATE=missing ;;
-    ROLLBACK_COMPLETE) die "the stack $2 in $1 failed to create; delete it (aws cloudformation delete-stack --region $1 --stack-name $2) and run again" ;;
+    ROLLBACK_COMPLETE) die "the stack $2 in $1 failed to create. Its events say why (aws cloudformation describe-stack-events --region $1 --stack-name $2), and its parameter RepositoryId, if it has one, says whose it is. If it is this project's, or the account's stack for rdk, delete it (aws cloudformation delete-stack --region $1 --stack-name $2), and run this again" ;;
     *_FAILED | *_IN_PROGRESS) die "the stack $2 in $1 is in the state $out; wait for it, or fix it, and run again" ;;
     *) STACK_STATE=present ;;
   esac
@@ -402,9 +478,10 @@ check_unchanged() {
   done
 }
 
-# stopped_at REGION STACK WHAT: says how far the changes came. AWS's reason is above it.
+# stopped_at REGION STACK WHAT [ADVICE]: says how far the changes came, and what to do. Without
+# advice of its own, AWS's reason is above it.
 stopped_at() {
-  local entry stack region before='' after='' found=no
+  local entry stack region before='' after='' found=no advice=${4-}
   for entry in "${STACKS[@]}"; do
     read -r stack region <<<"$entry"
     if [ "$stack $region" = "$2 $1" ]; then
@@ -415,7 +492,9 @@ stopped_at() {
       after="${after:+$after, }$stack in $region"
     fi
   done
-  die "$3. Done before it: ${before:-none}. Not reached: ${after:-none}. Correct what AWS says above, and run this again: what is done stays as it is. For AWS's reasons: aws cloudformation describe-stack-events --region $1 --stack-name $2"
+  [ -n "$advice" ] ||
+    advice="Correct what AWS says above, and run this again: what is done stays as it is. For AWS's reasons: aws cloudformation describe-stack-events --region $1 --stack-name $2"
+  die "$3. Done before it: ${before:-none}. Not reached: ${after:-none}. $advice"
 }
 
 # stack_output REGION STACK KEY: sets STACK_OUTPUT to the output's value, or to
@@ -575,7 +654,7 @@ as_deployed() {
   value=$(aws cloudformation describe-stacks --region "$1" --stack-name "$2" \
     --query "Stacks[0].Outputs[?OutputKey=='$3'].OutputValue | [0]" --output text 2>/dev/null) || return 0
   [[ $value =~ ^[0-9a-f]{64}$ ]] || return 0
-  [ "$(sed -n "/^  $3:\$/{n;s/^ *Value: \"\([0-9a-f]*\)\"\$/\1/p;}" roles.yaml)" = "$value" ]
+  [ "$(sed -n "/^ *$3:\$/{n;s/^ *Value: \"\([0-9a-f]*\)\"\$/\1/p;}" roles.yaml)" = "$value" ]
 }
 
 # deployed_statements REGION STACK: sets DEPLOYED_POLICY to the policy that the stack
@@ -806,6 +885,7 @@ sha256() {
 # check_files: stops unless roles.yaml and permissions.json are as rdk wrote them,
 # by the hashes in roles.yaml. That finds a file changed by hand or by a merge.
 # It does not find one changed on purpose, with its hash.
+TEMPLATE_SHA256=
 check_files() {
   local want got file again="run rdk apply and commit the result"
   command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
@@ -815,12 +895,13 @@ check_files() {
       die "${file##*/} has Windows line endings, which rdk did not write: set core.autocrlf to false in this repository, then $again"
     fi
   done
-  want=$(sed -n '/^  TemplateSha256:$/{n;s/^ *Value: "\([0-9a-f]*\)"$/\1/p;}' roles.yaml)
+  want=$(sed -n '/^ *TemplateSha256:$/{n;s/^ *Value: "\([0-9a-f]*\)"$/\1/p;}' roles.yaml)
   [[ $want =~ ^[0-9a-f]{64}$ ]] || die "roles.yaml has no hash of itself: $again"
   got=$(LC_ALL=C sed "s/$want/@TEMPLATE_SHA256@/g" roles.yaml | sha256) || die "cannot take the SHA-256 of roles.yaml"
   [ "$got" = "$want" ] || die "roles.yaml is not as rdk wrote it: $again"
+  TEMPLATE_SHA256=$want
   [ -f "$PERMISSIONS" ] || return 0
-  want=$(sed -n 's/^  # The SHA-256 of .*permissions\.json, which bootstrap\.sh shows: \([0-9a-f]*\)$/\1/p' roles.yaml)
+  want=$(sed -n 's/^ *# The SHA-256 of .*permissions\.json, which bootstrap\.sh shows: \([0-9a-f]*\)$/\1/p' roles.yaml)
   got=$(sha256 <"$PERMISSIONS") || die "cannot take the SHA-256 of permissions.json"
   [ "$got" = "$want" ] || die "permissions.json is not what rdk wrote with roles.yaml: $again"
 }
@@ -883,7 +964,7 @@ approve_permissions() {
   if [ "$STACK_STATE" = present ]; then
     deployed_permissions "$1" "$3"
   fi
-  template=$(sed -n '/^  Permissions[0-9][0-9]*:$/{n;s/^ *Value: //p;}' roles.yaml | tr '\n' ' ')
+  template=$(sed -n '/^ *Permissions[0-9][0-9]*:$/{n;s/^ *Value: //p;}' roles.yaml | tr '\n' ' ')
   if [ -f "$PERMISSIONS" ]; then
     wanted=$(jq -er '[.grants[].id | select(test("^[A-Za-z0-9]+\\z"))] | sort | map(. + " ") | add // ""' "$PERMISSIONS") ||
       die "cannot read rdk-managed/bootstrap/permissions.json: run rdk apply and commit the result"
@@ -911,8 +992,9 @@ approve_permissions() {
     fi
     same=yes
   fi
-  values=$(jq -ce --arg e "$2" --arg r "$1" --arg n "$ACCOUNT" --arg p "$PROJECT" --arg s "$3" -n '
+  values=$(jq -ce --arg e "$2" --arg r "$1" --arg n "$ACCOUNT" --arg p "$PROJECT" --arg s "$3" --argjson roles "$ROLE_NAMES" -n '
     {prefix: ($p + "-" + $e), project: $p, environment: $e, account: $n, region: $r, stack: $s,
+     parameter_path: $roles[$e].parameters, published_path: $roles[$e].published,
      partition: ($r | if startswith("us-gov-") then "aws-us-gov" elif startswith("cn-") then "aws-cn" else "aws" end)}') ||
     die "cannot fill in the permissions"
   terminal_width
@@ -984,7 +1066,8 @@ approve_permissions() {
 
 # check_roles_stack REGION ENVIRONMENT STACK: stops unless the stack of one environment's
 # plan and apply roles can be deployed, and the person approves what it allows. It
-# changes nothing.
+# changes nothing. NEW_ROLES gets the environments whose stack has to be created.
+NEW_ROLES=
 check_roles_stack() {
   remember_stack "$1" "$3"
   stack_state "$1" "$3"
@@ -994,19 +1077,1076 @@ check_roles_stack() {
       die "$3 in $1 has no RepositoryId parameter, so it is not known to be for $REPOSITORY (id $REPOSITORY_ID); a stack made before rdk trusted GitHub's immutable subjects has none. If it is this repository's, update it deliberately (see README: With the CloudFormation console / With the AWS CLI)"
     [ "$STACK_REPOSITORY_ID" = "$REPOSITORY_ID" ] ||
       die "$3 in $1 is deployed for the repository with id $STACK_REPOSITORY_ID, not $REPOSITORY (id $REPOSITORY_ID): another repository with project $PROJECT may use this account (project names must be unique within an account; they share state paths) - if you are sure this stack is for $REPOSITORY, update it deliberately (see README: With the CloudFormation console / With the AWS CLI)"
+  else
+    NEW_ROLES="$NEW_ROLES $2"
   fi
   approve_permissions "$1" "$2" "$3"
+  check_names "$1" "$2" "$3"
 }
 
-# deploy_roles_stack REGION ENVIRONMENT STACK: after check_roles_stack.
+
+# ask_dns NAME TYPE: sets DNS_ASKED to yes and DNS_ANSWER to the values, one a line, or DNS_ASKED
+# to no when nobody could answer. dig is on a Mac and on most Linux systems, but not on all.
+ask_dns() {
+  local out
+  DNS_ASKED=no
+  DNS_ANSWER=
+  command -v dig >/dev/null 2>&1 || return 0
+  out=$(dig +noall +comments +answer +time=3 +tries=2 "$1." "$2" 2>/dev/null) || return 0
+  case $out in
+    *"status: NOERROR"* | *"status: NXDOMAIN"*) ;;
+    *) return 0 ;;
+  esac
+  DNS_ASKED=yes
+  DNS_ANSWER=$(printf '%s\n' "$out" | awk -v type="$2" '!/^;/ && $4 == type { sub(/\.$/, "", $5); print tolower($5) }' | LC_ALL=C sort -u)
+}
+
+# zones_called REGION NAME: sets ZONE_IDS to the public Route 53 zones of this account with exactly that
+# name, with a space between two.
+zones_called() {
+  local out
+  out=$(aws route53 list-hosted-zones-by-name --region "$1" --dns-name "$2" --no-paginate --output json) ||
+    die "cannot look for the Route 53 zone $2"
+  ZONE_IDS=$(printf '%s' "$out" | jq -er --arg n "$2." '[.HostedZones[] | select(.Name == $n and (.Config.PrivateZone | not)) | .Id | sub("^/hostedzone/"; "")] | join(" ")') ||
+    die "unexpected output from the AWS CLI when it looked for the Route 53 zone $2"
+}
+
+# NEW_ZONES is the zones that bootstrap.sh is about to make, as a line each with the name and what stands
+# for the id.
+NEW_ZONES=
+
+# new_zone NAME ID: sets ZONE_ID and ZONE_NAME if one of NEW_ZONES has that name or that id (- is none),
+# and is false if not.
+new_zone() {
+  local name id
+  while read -r name id; do
+    [ -n "$name" ] || continue
+    if [ "$name" = "$1" ] || [ "$id" = "$2" ]; then
+      ZONE_NAME=$name
+      ZONE_ID=$id
+      ZONE_SERVERS=
+      return 0
+    fi
+  done <<<"$NEW_ZONES"
+  return 1
+}
+
+# find_zone REGION DOMAIN ID WHERE: sets ZONE_ID, ZONE_NAME and ZONE_SERVERS (one a line) to
+# the public Route 53 zone of this account that the domain is in. That is the zone with the ID,
+# or for - the one with the longest name that the domain equals or is under. WHERE is what to
+# correct if there is none. One of NEW_ZONES counts too, and has no servers yet.
+find_zone() {
+  local region=$1 domain=$2 id=$3 where=$4 name out
+  if [ "$id" = - ]; then
+    name=$domain
+    while :; do
+      case $name in
+        *.*) ;;
+        *) die "this account has no public Route 53 zone for $domain. If the zone is in another account, its type is by-role. If it has yet to be made, the type managed makes it. Otherwise correct $where" ;;
+      esac
+      ! new_zone "$name" - || return 0
+      zones_called "$region" "$name"
+      case $ZONE_IDS in
+        "") name=${name#*.} ;;
+        *" "*) die "this account has more than one public Route 53 zone called $name: $ZONE_IDS. Find out which one the internet uses, and put its id in zone_id in $where" ;;
+        *) break ;;
+      esac
+    done
+    id=$ZONE_IDS
+  elif new_zone - "$id"; then
+    return 0
+  fi
+  out=$(aws route53 get-hosted-zone --region "$region" --id "$id" --output json) || die "cannot read the Route 53 zone $id"
+  out=$(printf '%s' "$out" | jq -er '[(.HostedZone.Name | rtrimstr(".")), (.HostedZone.Config.PrivateZone | tostring), ((.DelegationSet.NameServers // [])[] | rtrimstr(".") | ascii_downcase)] | join("\n")') ||
+    die "unexpected output from the AWS CLI when it read the Route 53 zone $id"
+  ZONE_ID=$id
+  ZONE_NAME=$(printf '%s\n' "$out" | sed -n 1p)
+  [ "$(printf '%s\n' "$out" | sed -n 2p)" = false ] || die "the Route 53 zone $id ($ZONE_NAME) is private, so the internet cannot use it: correct $where"
+  ZONE_SERVERS=$(printf '%s\n' "$out" | sed 1,2d | LC_ALL=C sort -u)
+  case .$domain in
+    *".$ZONE_NAME") ;;
+    *) die "the Route 53 zone $id is for $ZONE_NAME, and $domain is not in that: correct $where" ;;
+  esac
+}
+
+# check_internet_uses_zone: stops if the internet uses another zone for the name of the one that
+# find_zone found. Records in this one would do nothing, and no certificate would be proved.
+check_internet_uses_zone() {
+  local both
+  ask_dns "$ZONE_NAME" NS
+  if [ "$DNS_ASKED" = no ]; then
+    log "  warning: cannot ask the internet which name servers $ZONE_NAME has, so it is not known that it uses this zone. Going on without that."
+    log "  This zone's are: $(printf '%s' "$ZONE_SERVERS" | tr '\n' ' ')"
+    return 0
+  fi
+  [ -n "$DNS_ANSWER" ] ||
+    die "the internet knows no name servers for $ZONE_NAME, so nothing in the zone $ZONE_ID would be found. Add an NS record for $ZONE_NAME where the domain above it is kept, or at its registrar, with: $(printf '%s' "$ZONE_SERVERS" | tr '\n' ' ')"
+  both=$(LC_ALL=C comm -12 <(printf '%s\n' "$DNS_ANSWER") <(printf '%s\n' "$ZONE_SERVERS")) || die "cannot compare the name servers of $ZONE_NAME"
+  [ -n "$both" ] ||
+    die "the internet uses other name servers for $ZONE_NAME than the zone $ZONE_ID has, so nothing in it would be found. The internet has: $(printf '%s' "$DNS_ANSWER" | tr '\n' ' '). The zone has: $(printf '%s' "$ZONE_SERVERS" | tr '\n' ' '). Another zone may be the one in use, here or in another account"
+  if [ "$DNS_ANSWER" != "$ZONE_SERVERS" ]; then
+    log "  warning: the internet has some other name servers for $ZONE_NAME than the zone $ZONE_ID. It has: $(printf '%s' "$DNS_ANSWER" | tr '\n' ' '). The zone has: $(printf '%s' "$ZONE_SERVERS" | tr '\n' ' ')"
+  fi
+}
+
+# check_parent NAME NAMES: Cognito refuses a name for login pages until the name above it has an A
+# record. NAMES, with a space between two, are those of which that is so. One that is right under a
+# site of the same dns-zone is not in it, as the deployment makes the site's record first.
+check_parent() {
+  local parent=${1#*.}
+  case " $2 " in
+    *" $1 "*) ;;
+    *) return 0 ;;
+  esac
+  ask_dns "$parent" A
+  if [ "$DNS_ASKED" = no ]; then
+    log "  warning: cannot ask the internet whether $parent has an A record. Cognito refuses $1 without one."
+  elif [ -z "$DNS_ANSWER" ]; then
+    log "  warning: $parent has no A record on the internet, and Cognito refuses $1 without one, so the deployment would fail."
+    log "  Add one before you deploy. Any address will do if nothing else uses $parent: 198.51.100.1 is nobody's."
+  fi
+}
+
+# warn_of_record REGION NAME: says so if the zone that find_zone found already has a record for the name.
+warn_of_record() {
+  local region=$1 name=$2 out found
+  if ! out=$(aws route53 list-resource-record-sets --region "$region" --hosted-zone-id "$ZONE_ID" --start-record-name "$name" --no-paginate --output json 2>&1); then
+    log "  warning: cannot see whether $name has a record already."
+    return 0
+  fi
+  found=$(printf '%s' "$out" | jq -r --arg n "$name." '[.ResourceRecordSets[] | select(.Name == $n and (.Type | IN("A", "AAAA", "CNAME")))
+    | .Type + " " + (.AliasTarget.DNSName // ([.ResourceRecords[]?.Value] | join(" ")))] | join(", ")') || die "unexpected output from the AWS CLI when it read the records of the zone $ZONE_ID"
+  [ -n "$found" ] || return 0
+  log "  warning: $name already has a record in this zone: $found"
+  log "  A deployment never takes over a record, so it would stop, unless this project's own made it. Someone"
+  log "  made it, perhaps on purpose: another project may have chosen the same name. Find out whose it is"
+  log "  first. CloudTrail keeps who changed a zone for 90 days (ChangeResourceRecordSets, in N. Virginia). If"
+  log "  the record is in use, choose another name."
+}
+
+# records_left REGION ZONE_ID NAME: sets LEFT to the sorts of record that a deployment has yet to
+# delete for a name which the definitions no longer have: its addresses, or the proof of its
+# certificate. The roles need the name until then. LEFT is empty if there are none.
+records_left() {
+  local region=$1 zone=$2 name=$3 start out
+  LEFT=
+  # AWS gives a page of records from a name on, and other names below this one can fill it. So it
+  # is asked for the proof too, whose first label begins with _.
+  for start in "$name" "_.$name"; do
+    if ! out=$(aws route53 list-resource-record-sets --region "$region" --hosted-zone-id "$zone" --start-record-name "$start" --no-paginate --output json 2>&1); then
+      case $out in
+        *NoSuchHostedZone*) return 0 ;;
+        *) ;;
+      esac
+      log "  warning: cannot read the zone $zone, so it is not known whether $name still has records there."
+      LEFT="perhaps still"
+      return 0
+    fi
+    LEFT=$(printf '%s' "$out" | jq -r --arg n "$name." '[.ResourceRecordSets[]
+      | select((.Name == $n and (.Type | IN("A", "AAAA")))
+          or (.Type == "CNAME" and (.Name | startswith("_") and endswith("." + $n) and (rtrimstr("." + $n) | contains(".") | not)) and any(.ResourceRecords[]?; .Value | contains("acm-validations"))))
+      | .Type] | unique | join(" and ")') || die "unexpected output from the AWS CLI when it read the records of the zone $zone"
+    [ -z "$LEFT" ] || return 0
+  done
+}
+
+# NAMES_CHANGE compares the roles stack's parameters for domain names with those it has now, for
+# what comes and goes. The values that stand for nothing are neither.
+NAMES_CHANGE='
+def values($k): (map(select(.ParameterKey == $k))[0].ParameterValue // "") | split(",")
+  | map(select(IN("", "none", "none.invalid", "_none.none.invalid") or endswith(":000000000000:role/none") or endswith(":hostedzone/NONE") | not));
+["CertificateNames", "DnsNames", "DnsReadRoles", "DnsWriteRoles", "DnsZoneArns"] as $keys
+| def minus($a; $b): [$keys[] as $k | (($a | values($k)) - ($b | values($k)))[]] | unique;
+  {new: minus($want[0]; $have), gone: minus($have; $want[0])}'
+
+# KEEP_NAMES adds to the roles stack's parameters the zones that were found, and the names that are
+# on their way out.
+KEEP_NAMES='
+def split_list: split(",") | map(select(. != ""));
+($kept | split_list) as $kept
+| ($arns | split_list) as $arns
+| ($ids | split_list) as $ids
+| {DnsZoneArns: $arns, DnsZoneIds: $ids, DnsNames: $kept, DnsProofNames: ($kept | map("_????????????????????????????????." + .)), CertificateNames: ($kept + ($far | split_list))} as $more
+| map(.ParameterKey as $k | if ($more[$k] // []) == [] then . else
+    .ParameterValue |= (split(",") | map(select(IN("none", "none.invalid", "_none.none.invalid") or endswith(":hostedzone/NONE") | not)) + $more[$k] | unique | join(",")) end)'
+
+# LEAVING is the names of one parameter that the stack has and the definitions do not. A name that
+# only CertificateNames has is in a zone that is reached through roles.
+LEAVING='
+def values($of; $k): ($of | map(select(.ParameterKey == $k))[0].ParameterValue // "") | split(",") | map(select(IN("", "none.invalid") | not));
+($want[0]) as $want
+| values($have; $of) - values($want; $of) - (if $of == "DnsNames" then [] else values($have; "DnsNames") end) | unique | .[]'
+
+# names_of KIND ENVIRONMENT: prints the full names that the definitions of a kind have in the
+# environment, on one line.
+names_of() {
+  jq -r --arg kind "$1" --arg e "$2" --argjson kinds "$NAME_KINDS" '[.environments[$e].dns_zones // {} | to_entries[] | .key as $zone
+    | .value.names | to_entries[] | select($kinds[$zone][.key] == $kind) | .value] | sort | join(" ")' "$DEPLOYMENT_JSON" ||
+    die "cannot read the domain names of environment $2"
+}
+
+# check_names REGION ENVIRONMENT STACK: finds the zones of one environment's domain names, puts
+# their ids in the stack's parameters, shows what the roles may do with them, and asks if that is
+# not what the stack has. It changes nothing.
+check_names() {
+  local region=$1 env=$2 stack=$3 rows zone type domain id read_role write_role names needy name have='[]' changes new gone arns='' ids='' kept='' far='' leaving deployed_zones partition file=$PARAMS_DIR/roles-$2.json
+  if [ "$STACK_STATE" = present ]; then
+    have=$(aws cloudformation describe-stacks --region "$region" --stack-name "$stack" --query 'Stacks[0].Parameters' --output json) ||
+      die "cannot read the parameters of stack $stack in $region"
+    printf '%s' "$have" | jq -e 'type == "array" or . == null' >/dev/null 2>&1 || die "unexpected output from the AWS CLI for the parameters of stack $stack"
+    [ "$have" != null ] || have='[]'
+  fi
+  rows=$(jq -r --arg e "$env" '.environments[$e].dns_zones // {} | to_entries[] | select(.value.type != "none") | [.key, .value.type, .value.domain, .value.zone_id, .value.read_role, .value.write_role, ([.value.names[]] | sort | join(" ")), (.value.need_address_above | join(" "))] | map(if . == "" then "-" else . end) | @tsv' "$DEPLOYMENT_JSON") ||
+    die "cannot read the domain names of environment $env"
+  case $region in
+    us-gov-*) partition=aws-us-gov ;;
+    cn-*) partition=aws-cn ;;
+    *) partition=aws ;;
+  esac
+  [ -z "$rows" ] || log "$stack: the domain names of environment $env"
+  while IFS=$'\t' read -r zone type domain id read_role write_role names needy <&3; do
+    [ -n "$zone" ] || continue
+    if [ "$names" = - ]; then
+      names=
+    fi
+    if [ "$type" != by-role ]; then
+      if [ -z "$names" ]; then
+        log "  $zone: nothing has a name in $domain, so nothing is allowed there"
+        continue
+      fi
+      if [ "$type" = managed ]; then
+        managed_zone "$domain"
+        id=$ZONE_ID
+      fi
+      find_zone "$region" "$domain" "$id" "dns_zones.$zone of environment $env in rdk/deployments/$DEPLOYMENT.yaml"
+      if new_zone - "$ZONE_ID"; then
+        log "  $zone: the Route 53 zone $ZONE_NAME, which this run makes"
+      else
+        log "  $zone: the Route 53 zone $ZONE_NAME ($ZONE_ID) of this account"
+        # Of its own zones, the script says at the end what is missing: they can wait for that.
+        case " ${MANAGED[*]-} " in
+          *" $ZONE_ID "*) ;;
+          *) check_internet_uses_zone ;;
+        esac
+      fi
+      arns="${arns:+$arns,}arn:$partition:route53:::hostedzone/$ZONE_ID"
+      ids="${ids:+$ids,}$zone=$ZONE_ID"
+    else
+      log "  $zone: a Route 53 zone for $domain, reached through roles"
+      log "    to read:  $read_role"
+      log "    to write: $write_role"
+      if [ "$id" = - ]; then
+        log "    rdk's template makes these: ../dns-roles.sh, run with access to their account. In whichever order."
+      fi
+    fi
+    for name in $names; do
+      log "    name: $name"
+      check_parent "$name" "$needy"
+      if [ "$type" != by-role ] && ! new_zone - "$ZONE_ID" && ! printf '%s' "$have" | jq -e --arg n "$name" 'any(.[]; .ParameterKey == "DnsNames" and (.ParameterValue | split(",") | index([$n])))' >/dev/null; then
+        warn_of_record "$region" "$name"
+      fi
+    done
+  done 3<<<"$rows"
+  # Names on their way out: a deployment deletes their records with these roles.
+  leaving=$(jq -nr --argjson have "$have" --slurpfile want "$file" --arg of DnsNames "$LEAVING") || die "cannot compare the domain names of environment $env"
+  deployed_zones=$(printf '%s' "$have" | jq -r 'map(select(.ParameterKey == "DnsZoneArns"))[0].ParameterValue // "" | split(",")[] | split("/")[-1] | select(IN("", "NONE") | not)') ||
+    die "cannot read the zones of stack $stack"
+  for name in $leaving; do
+    for id in $deployed_zones; do
+      records_left "$region" "$id" "$name"
+      [ -n "$LEFT" ] || continue
+      log "  $name: kept until its records are gone ($LEFT in the zone $id). Run this again after the deployment."
+      kept="${kept:+$kept,}$name"
+      arns="${arns:+$arns,}arn:$partition:route53:::hostedzone/$id"
+    done
+  done
+  # The pipeline needs the id of such a zone too, also if no name is left in it. One that was found
+  # above, for the same definition, comes first.
+  ids=$(printf '%s' "$have" | jq -r --arg ids "$ids" --arg arns "$arns" 'map(select(.ParameterKey == "DnsZoneIds"))[0].ParameterValue // "" | split(",") as $was
+    | ($ids | split(",")) as $ids | ($arns | split(",") | map(split("/")[-1])) as $zones
+    | $ids + ($was | map(select(split("=") as $z | ($zones | index([$z[1]])) and ($ids | any(startswith($z[0] + "=")) | not)))) | join(",")') ||
+    die "cannot read the zones of stack $stack"
+  leaving=$(jq -nr --argjson have "$have" --slurpfile want "$file" --arg of CertificateNames "$LEAVING") || die "cannot compare the domain names of environment $env"
+  for name in $leaving; do
+    # This login may not read a zone that is elsewhere, but the internet can say.
+    ask_dns "$name" A
+    if [ "$DNS_ASKED" = no ] || [ -n "$DNS_ANSWER" ]; then
+      log "  $name: kept until its records are gone (the internet $([ "$DNS_ASKED" = yes ] && echo "still has an address for it" || echo "cannot be asked")). Run this again after the deployment."
+      far="${far:+$far,}$name"
+    fi
+  done
+  if [ -n "$arns$far" ]; then
+    jq --arg arns "$arns" --arg ids "$ids" --arg kept "$kept" --arg far "$far" "$KEEP_NAMES" "$file" >"$file.new" ||
+      die "cannot write the parameters of the roles stack $stack"
+    mv -- "$file.new" "$file"
+  fi
+  changes=$(jq -cn --argjson have "$have" --slurpfile want "$file" "$NAMES_CHANGE") || die "cannot compare the domain names of environment $env"
+  new=$(printf '%s' "$changes" | jq -r '.new[] | "  + " + .')
+  gone=$(printf '%s' "$changes" | jq -r '.gone[] | "  - " + .')
+  while read -r name id; do
+    [ -z "$name" ] || new=${new//arn:$partition:route53:::hostedzone\/$id/the new zone $name}
+  done <<<"$NEW_ZONES"
+  if [ -z "$new" ] && [ -z "$gone" ]; then
+    [ -z "$rows" ] || log "  These are as deployed."
+    return 0
+  fi
+  log ""
+  log "$stack: what changes in the domain names, zones and roles of environment $env:"
+  [ -z "$new" ] || log "$new"
+  [ -z "$gone" ] || log "$gone"
+  if [ -n "$new" ]; then
+    log "The apply role may change the address records of these names and the records that prove them, and no"
+    log "others, and make certificates for them. Both roles may read every record of the zones. In a zone that"
+    log "is reached through roles, those roles decide what is allowed."
+    ask "Allow what is marked + in the account $ACCOUNT_NAME ($ACCOUNT)?" "$ALLOW_NEW" --allow-new
+  fi
+  if [ -n "$gone" ]; then
+    ask "Take away what is marked -? Another branch may have been bootstrapped with it, and the records and certificates that were made with it must be destroyed first, by a deployment." "$ALLOW_REMOVAL" --allow-removal
+  fi
+}
+
+# API Gateway needs a role of AWS's own in the account before the first name of an API there (DD-69):
+# https://docs.aws.amazon.com/apigateway/latest/developerguide/using-service-linked-roles.html
+# The pipeline may make no such role, so it is made here. There is one for the whole account.
+API_ROLE=AWSServiceRoleForAPIGateway
+
+# check_api_role REGION: sets API_ROLE_STEP to create when an API has a name in this account, the role is
+# not there, and the person says yes, and to - when there is nothing to do. It changes nothing.
+check_api_role() {
+  local entry env stack names='' more error
+  API_ROLE_STEP=-
+  for entry in "${ROLES[@]}"; do
+    read -r env stack <<<"$entry"
+    more=$(names_of http-api "$env")
+    names="$names${names:+${more:+ }}$more"
+  done
+  [ -n "$names" ] || return 0
+  log ""
+  if error=$(aws iam get-role --region "$1" --role-name "$API_ROLE" --output json 2>&1 >/dev/null); then
+    log "$API_ROLE is there, which API Gateway needs for the names of APIs."
+    return 0
+  fi
+  case $error in
+    *NoSuchEntity*) ;;
+    *) die "cannot look for the role $API_ROLE, which API Gateway needs for the names of APIs: $(printf '%s' "$error" | one_line)" ;;
+  esac
+  log "API Gateway needs a role of AWS's own in the account for the names of APIs, and it is not there:"
+  log "  + $API_ROLE"
+  log "It is for: $names"
+  log "AWS wrote what it allows, and only API Gateway can use it. It is free, and all projects of the account"
+  log "share it. It stays when the names go, and nothing here deletes it."
+  ask "Make it in the account $ACCOUNT_NAME ($ACCOUNT)?" "$ALLOW_NEW" --allow-new
+  API_ROLE_STEP=create
+}
+
+# make_api_role REGION: after a yes.
+make_api_role() {
+  log ""
+  log "$API_ROLE: making the role that API Gateway needs"
+  aws iam create-service-linked-role --region "$1" --aws-service-name ops.apigateway.amazonaws.com --output json >/dev/null ||
+    die "$API_ROLE was not made, for the reason above. No stack was changed. If something else made it just now, run this again"
+}
+
+# SAME_TEMPLATE is whether the only answer of get-template has our template. roles.yaml is ASCII, as
+# CloudFormation gives back a "?" for any other character, so the two are compared exactly, but
+# for line ends after the last line.
+SAME_TEMPLATE='
+def ended: if endswith("\n") then .[:-1] | ended else . end;
+($held | length) == 1 and ($held[0].TemplateBody | type == "string" and ended == ($mine | ended))'
+
+# deploy_roles_stack REGION ENVIRONMENT STACK: after check_roles_stack, and after the region's
+# account stack, which makes the state bucket. The template goes through that bucket, as
+# CloudFormation takes at most 51,200 bytes in the call itself. Others may be able to write to the
+# bucket. So CloudFormation gets the version of the file that this sent, which nobody can change.
+# As a second check, this makes a change set, which changes nothing yet, and executes it only if
+# CloudFormation holds in it the template that was shown.
 deploy_roles_stack() {
-  log "$3: deploying the roles for environment $2 in $1"
-  aws cloudformation deploy --region "$1" --stack-name "$3" \
-    --template-file roles.yaml \
-    --parameter-overrides "file://$PARAMS_DIR/roles-$2.json" \
-    --capabilities CAPABILITY_NAMED_IAM \
-    --no-fail-on-empty-changeset ||
-    stopped_at "$1" "$3" "the stack $3 in $1 was not deployed"
+  local region=$1 env=$2 stack=$3 bucket=$STATE_PREFIX-$ACCOUNT-$1-an key=$TEMPLATE_PREFIX/$3.yaml
+  local type=UPDATE finished="stack-update-complete" domain=amazonaws.com failed out version ids id same advice
+  local other="the template that CloudFormation has for the stack $stack in $region"
+  failed="the stack $stack in $region was not deployed"
+  case " $NEW_ROLES " in
+    *" $env "*)
+      type=CREATE
+      finished="stack-create-complete"
+      ;;
+  esac
+  case $region in
+    cn-*) domain=amazonaws.com.cn ;;
+  esac
+  log "$stack: deploying the roles for environment $env in $region"
+  out=$(aws s3api put-object --region "$region" --bucket "$bucket" --key "$key" --body roles.yaml --output json) ||
+    stopped_at "$region" "$stack" "the template of the stack $stack in $region could not be put in the bucket $bucket, so the stack was not deployed"
+  # Without versioning there is none, or it is "null", which is whatever file is there.
+  version=$(printf '%s' "$out" | jq -ers 'select(length == 1) | .[0].VersionId | strings | select(test("^[!-~]+\\z") and . != "null")' 2>/dev/null) ||
+    stopped_at "$region" "$stack" "the bucket $bucket gave no usable version of the template of the stack $stack in $region, so the stack was not deployed" \
+      "The bucket needs versioning, which the account stack turns on: see that it is on, and run this again: aws s3api get-bucket-versioning --region $region --bucket $bucket"
+  advice="This script named the version of the file that CloudFormation had to read, so a file that somebody put in its place does not explain this by itself. Compare that version with roles.yaml before you run this again: aws s3api get-object --region $region --bucket $bucket --key $key --version-id $version sent.yaml"
+  out=$(aws cloudformation create-change-set --region "$region" --stack-name "$stack" \
+    --change-set-name "rdk-$(date -u +%Y%m%d%H%M%S)-$$" --change-set-type "$type" \
+    --template-url "https://s3.$region.$domain/$bucket/$key?versionId=$(jq -nr --arg v "$version" '$v | @uri')" \
+    --parameters "file://$PARAMS_DIR/roles-$env.json" \
+    --capabilities CAPABILITY_NAMED_IAM --output json) ||
+    stopped_at "$region" "$stack" "$failed"
+  ids=$(printf '%s' "$out" | jq -er '[.Id, .StackId] | if all(type == "string" and startswith("arn:")) then join(" ") else error("no ARN") end' 2>/dev/null) ||
+    stopped_at "$region" "$stack" "$failed: unexpected output from the AWS CLI when it made the change set"
+  read -r CHANGE_SET id <<<"$ids"
+  CHANGE_REGION=$region
+  await_change_set "$region" "$stack"
+  if [ "$CHANGES" = no ]; then
+    # Its template is the deployed one, which has a hash of itself.
+    stack_output "$region" "$stack" TemplateSha256
+    [ "$STACK_OUTPUT" = "$TEMPLATE_SHA256" ] ||
+      stopped_at "$region" "$stack" "$other is not the one that was sent, so the stack was not deployed" "$advice"
+    drop_change_set
+    log "$stack: nothing to change"
+    return 0
+  fi
+  aws cloudformation get-template --region "$region" --change-set-name "$CHANGE_SET" \
+    --template-stage Original --output json >held.json ||
+    stopped_at "$region" "$stack" "$other cannot be read, so the stack was not deployed"
+  same=$(jq -n --rawfile mine roles.yaml --slurpfile held held.json "$SAME_TEMPLATE") ||
+    stopped_at "$region" "$stack" "$other cannot be compared with the one that was sent, so the stack was not deployed"
+  [ "$same" = true ] ||
+    stopped_at "$region" "$stack" "$other is not the one that was sent, so the stack was not deployed" "$advice"
+  log "$stack: CloudFormation has the template that was sent; waiting for it to deploy that"
+  aws cloudformation execute-change-set --region "$region" --change-set-name "$CHANGE_SET" >/dev/null ||
+    stopped_at "$region" "$stack" "$failed"
+  CHANGE_SET=
+  aws cloudformation wait "$finished" --region "$region" --stack-name "$id" ||
+    stopped_at "$region" "$stack" "$failed"
+  log "$stack: deployed"
+}
+
+# await_change_set REGION STACK: waits until CHANGE_SET is made, and sets CHANGES to yes, or to no
+# if it would change nothing, which CloudFormation calls a failure.
+await_change_set() {
+  local out status reason began=$SECONDS
+  while :; do
+    out=$(aws cloudformation describe-change-set --region "$1" --change-set-name "$CHANGE_SET" \
+      --query '[Status, StatusReason]' --output json) ||
+      stopped_at "$1" "$2" "the stack $2 in $1 was not deployed"
+    status=$(printf '%s' "$out" | jq -er '.[0] | strings' 2>/dev/null) ||
+      stopped_at "$1" "$2" "the stack $2 in $1 was not deployed: unexpected output from the AWS CLI when it looked at the change set"
+    case $status in
+      CREATE_COMPLETE)
+        CHANGES=yes
+        return 0
+        ;;
+      CREATE_PENDING | CREATE_IN_PROGRESS)
+        [ $((SECONDS - began)) -lt 3600 ] ||
+          stopped_at "$1" "$2" "the stack $2 in $1 was not deployed: its change set is not ready after an hour"
+        sleep 2
+        ;;
+      FAILED)
+        reason=$(printf '%s' "$out" | jq -r '.[1] // "no reason given"') || reason='no reason given'
+        case $reason in
+          *"didn't contain changes"* | *"No updates are to be performed"*)
+            CHANGES=no
+            return 0
+            ;;
+        esac
+        terminal_width
+        printf '%s' "$reason" | show_aws "  AWS: " >&2
+        stopped_at "$1" "$2" "the stack $2 in $1 was not deployed: its change set failed"
+        ;;
+      *) stopped_at "$1" "$2" "the stack $2 in $1 was not deployed: the change set is in the state $status" ;;
+    esac
+  done
+}
+
+# The topic for alarms that older versions of rdk made in each region, with a stack of the
+# same name (DD-58). Every rdk repository of the account shared it, so it goes only when
+# no alarm sends to it. None of this may stop the script: what cannot be seen is kept.
+OLD_TOPIC=rdk-alarms
+
+# one_line: standard input as one line of visible characters.
+one_line() {
+  jq -rRs "$CLEAN clean" 2>/dev/null || printf 'its answer cannot be shown\n'
+}
+
+# keep_old_topic REGION WHY: says why the old topic stays.
+keep_old_topic() {
+  OLD_STATE=keep
+  log ""
+  log "note: $OLD_TOPIC in $1, where older versions of rdk sent alarms, stays as it is: $2"
+}
+
+# OLD_POLICY is true for the policy that rdk gave the topic, and for no other. A
+# list of one is the same as that one, and AWS may write the names of actions in capitals.
+OLD_POLICY='def one: if type == "array" and length == 1 then .[0] else . end;
+(.Attributes.Policy | fromjson | .Statement | if type == "array" then . else [.] end
+  | map(.Action |= (one | ascii_downcase) | .Resource |= one
+    | .Principal |= (one | if . == {AWS: "*"} then "*" elif type == "object" then map_values(one) else . end)
+    | .Condition |= map_values(map_values(one | tostring)))
+  | sort_by(.Sid))
+== [{Sid: "AlarmsOfThisAccount", Effect: "Allow", Principal: {Service: "cloudwatch.amazonaws.com"}, Action: "sns:publish", Resource: $topic,
+      Condition: {ArnLike: {"aws:SourceArn": ("arn:" + $partition + ":cloudwatch:" + $region + ":" + $account + ":alarm:*")}, StringEquals: {"aws:SourceAccount": $account}}},
+    {Sid: "OnlyOverTLS", Effect: "Deny", Principal: "*", Action: "sns:publish", Resource: $topic, Condition: {Bool: {"aws:SecureTransport": "false"}}}]'
+
+# look_at_old_topic REGION: sets OLD_STATE to unused when rdk made the topic and nothing sends
+# to it, to keep when it stays (and says why), and to none when there is nothing to
+# say. OLD_STACK and OLD_THERE are whether its stack and the topic itself are there: the
+# topic outlives its stack. OLD_SUBSCRIBERS is how many get what is sent to it. It
+# changes nothing, and never asks who they are.
+look_at_old_topic() {
+  local region=$1 partition=aws status names count ours=yes
+  OLD_STATE=none
+  OLD_STACK=no
+  OLD_THERE=no
+  OLD_SUBSCRIBERS=0
+  case $region in
+    us-gov-*) partition=aws-us-gov ;;
+    cn-*) partition=aws-cn ;;
+    *) ;;
+  esac
+  OLD_ARN=arn:$partition:sns:$region:$ACCOUNT:$OLD_TOPIC
+
+  if aws cloudformation describe-stacks --region "$region" --stack-name "$OLD_TOPIC" --output json >old-stack.json 2>old-error; then
+    OLD_STACK=yes
+    if ! status=$(jq -er '.Stacks[0].StackStatus | strings' old-stack.json 2>/dev/null); then
+      keep_old_topic "$region" "cannot look up its stack: unexpected output from the AWS CLI"
+      return 0
+    fi
+    case $status in
+      *_IN_PROGRESS)
+        keep_old_topic "$region" "its stack is in the state $status. Run this again when that is over"
+        return 0
+        ;;
+      *) ;;
+    esac
+    jq -e '[.Stacks[0].Outputs[]? | select(.OutputKey == "AlarmsVersion")] | length == 1' old-stack.json >/dev/null 2>&1 || ours=no
+  elif ! grep -q 'does not exist' old-error; then
+    keep_old_topic "$region" "cannot look up its stack: $(one_line <old-error)"
+    return 0
+  fi
+
+  if aws sns get-topic-attributes --region "$region" --topic-arn "$OLD_ARN" --output json >old-topic.json 2>old-error; then
+    OLD_THERE=yes
+    if ! OLD_SUBSCRIBERS=$(jq -er '.Attributes.SubscriptionsConfirmed | tostring | select(test("^[0-9]+$"))' old-topic.json 2>/dev/null); then
+      keep_old_topic "$region" "cannot look it up: unexpected output from the AWS CLI"
+      return 0
+    fi
+    jq -e --arg topic "$OLD_ARN" --arg partition "$partition" --arg region "$region" --arg account "$ACCOUNT" "$OLD_POLICY" old-topic.json >/dev/null 2>&1 || ours=no
+  elif ! grep -q 'NotFound' old-error; then
+    keep_old_topic "$region" "cannot look it up: $(one_line <old-error)"
+    return 0
+  fi
+  [ "$OLD_STACK$OLD_THERE" != nono ] || return 0
+
+  if ! names=$(jq -er --arg topic "$OLD_ARN" '[.environments | to_entries[] | select(.value.alarm_topic == $topic) | .key] | join(", ")' "$DEPLOYMENT_JSON" 2>/dev/null); then
+    keep_old_topic "$region" "cannot read which topics the deployment $DEPLOYMENT names"
+    return 0
+  fi
+  if [ "$ours" = no ]; then
+    # Named here, it is a topic like any other, and there is nothing to say.
+    [ -n "$names" ] ||
+      keep_old_topic "$region" "it is not as rdk made it, so it may be someone else's, or in use for something else. Look into who made it, and what it is for, before you do anything with it"
+    return 0
+  fi
+  if [ -n "$names" ]; then
+    keep_old_topic "$region" "the deployment $DEPLOYMENT names it as alarm_topic, for $names. That works, and rdk no longer looks after it"
+    log "To be rid of it, name a topic of your own there, run rdk apply, and deploy. Once no alarm sends to it, this script asks whether to remove it."
+    return 0
+  fi
+
+  # Not --action-prefix: AWS does not say that it finds a topic that is only told when an alarm
+  # is over, and it would find rdk-alarms-2 too.
+  if ! aws cloudwatch describe-alarms --region "$region" --alarm-types MetricAlarm CompositeAlarm LogAlarm --output json >old-alarms.json 2>old-error; then
+    keep_old_topic "$region" "cannot look up which alarms send to it: $(one_line <old-error)"
+    return 0
+  fi
+  if ! jq -er --arg topic "$OLD_ARN" "$CLEAN"'
+    if type == "object" and .NextToken == null then . else error("not all of them") end
+    | "", ((.MetricAlarms, .CompositeAlarms, .LogAlarms) | arrays[]
+      | select(any((.AlarmActions, .OKActions, .InsufficientDataActions) | arrays[]; . == $topic)) | .AlarmName | clean
+      | if . == "" then "(a name that cannot be shown)" else . end)' old-alarms.json >old-alarms 2>/dev/null; then
+    keep_old_topic "$region" "cannot look up which alarms send to it: unexpected output from the AWS CLI"
+    return 0
+  fi
+  count=$(grep -c . old-alarms) || count=0
+  if [ "$count" != 0 ]; then
+    keep_old_topic "$region" "alarms still send to it, $count of them:"
+    grep . old-alarms | LC_ALL=C sort | sed -n '1,20s/^/  - /p'
+    [ "$count" -le 20 ] || log "  and $((count - 20)) more"
+    log "They can be another repository's, which may have an older rdk. Each project that has one should name a topic of its own (alarm_topic in its deployment file, with an rdk that has no $OLD_TOPIC), and deploy. Then run this again, and it asks whether to remove $OLD_TOPIC."
+    return 0
+  fi
+  OLD_STATE=unused
+}
+
+# check_old_topic REGION: sets OLD_STEP to remove when a person says that the old topic can go,
+# and to - when it stays, or there is none. A "no" stops nothing.
+check_old_topic() {
+  local answer='' what="Delete the topic and its stack"
+  OLD_STEP=-
+  look_at_old_topic "$1"
+  [ "$OLD_STATE" = unused ] || return 0
+  [ "$OLD_STACK" = yes ] || what="Delete the topic"
+  [ "$OLD_THERE" = yes ] || what="Delete its stack, which is all that is left of it"
+  log ""
+  log "$OLD_TOPIC in $1 is where older versions of rdk sent the alarms of every project. rdk no longer uses it, and no alarm in the account and region sends to it."
+  if [ "$OLD_THERE" = yes ]; then
+    log "Confirmed subscribers: $OLD_SUBSCRIBERS. Deleting it ends their subscriptions too. rdk sees only alarms: if something else of yours sends to it, or a project with an older rdk is still to be deployed for the first time, answer no."
+  fi
+  if ! [ -t 0 ]; then
+    log "There is no terminal to ask on, so it stays. Run this in one to remove it."
+    return 0
+  fi
+  printf '%s in the account %s (%s)? Anything but yes keeps it. Type yes: ' "$what" "$ACCOUNT_NAME" "$ACCOUNT"
+  read -r answer || true
+  if [ "$answer" = yes ]; then
+    OLD_STEP=remove
+  else
+    log "$OLD_TOPIC in $1 stays as it is."
+  fi
+}
+
+# remove_old_topic REGION: after a yes. The question can be open for long, so all is looked at
+# again. The stack leaves the topic behind, so that is deleted after it.
+remove_old_topic() {
+  look_at_old_topic "$1"
+  [ "$OLD_STATE" = unused ] || return 0
+  log "$OLD_TOPIC: deleting what older versions of rdk made for alarms in $1"
+  if [ "$OLD_STACK" = yes ] && ! { aws cloudformation delete-stack --region "$1" --stack-name "$OLD_TOPIC" &&
+    aws cloudformation wait stack-delete-complete --region "$1" --stack-name "$OLD_TOPIC"; }; then
+    log "note: the stack $OLD_TOPIC in $1 was not deleted, for the reason above. All else goes on. Run this again to try again"
+    return 0
+  fi
+  if [ "$OLD_THERE" = yes ] && ! aws sns delete-topic --region "$1" --topic-arn "$OLD_ARN"; then
+    log "note: the topic $OLD_TOPIC in $1 was not deleted, for the reason above. All else goes on. Run this again to try again"
+    return 0
+  fi
+  log "$OLD_TOPIC: nothing is left of it in $1"
+}
+
+# Zones that this script makes (dns_zones with the type managed). Each has a stack of its own, as
+# the environments of the project share it and it outlives them all. Nothing here deletes one.
+ZONE_VERSION=1
+read -r -d '' ZONE_TEMPLATE <<'YAML' || true
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  The Route 53 zone of a domain, which the environments of one rdk project share. Made by the
+  project's bootstrap.sh; do not edit.
+
+Parameters:
+  Domain:
+    Type: String
+  Project:
+    Type: String
+  RepositoryId:
+    Type: String
+    Description: GitHub's number of the repository that the zone belongs to.
+
+Resources:
+  # It stays if this stack goes, and only goes itself if making it failed.
+  Zone:
+    Type: AWS::Route53::HostedZone
+    DeletionPolicy: RetainExceptOnCreate
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Ref Domain
+      HostedZoneConfig:
+        Comment: !Sub Made by rdk for the project ${Project}, whose environments can share it
+      # No rdk:environment, as that would name one of several.
+      HostedZoneTags:
+        - Key: rdk:project
+          Value: !Ref Project
+        - Key: rdk:zone-stack
+          Value: !Ref AWS::StackId
+
+Outputs:
+  ZoneId:
+    Value: !Ref Zone
+  RepositoryId:
+    Value: !Ref RepositoryId
+  ZoneVersion:
+    Value: "1"
+YAML
+
+# ask_above NAME: as ask_dns for the name servers (NS) of a name, but it asks the servers of the zone
+# above, which decide. Others remember for a while that there were none.
+ask_above() {
+  local above=$1 servers server out
+  while :; do
+    case $above in
+      *.*) above=${above#*.} ;;
+      *) break ;;
+    esac
+    ask_dns "$above" NS
+    [ "$DNS_ASKED" = yes ] || return 0
+    [ -z "$DNS_ANSWER" ] || break
+  done
+  servers=$DNS_ANSWER
+  for server in $servers; do
+    case $server in
+      *[!a-z0-9.-]*) continue ;;
+    esac
+    out=$(dig +noall +comments +answer +authority +norecurse +time=3 +tries=1 "@$server" "$1." NS 2>/dev/null) || continue
+    case $out in
+      *"status: NOERROR"* | *"status: NXDOMAIN"*) ;;
+      *) continue ;;
+    esac
+    DNS_ANSWER=$(printf '%s\n' "$out" | awk -v name="$1." '!/^;/ && tolower($1) == name && $4 == "NS" { sub(/\.$/, "", $5); print tolower($5) }' | LC_ALL=C sort -u)
+    return 0
+  done
+  # Some networks let nobody ask other servers than their own.
+  ask_dns "$1" NS
+}
+
+# MANAGED has a line for each zone of the type managed: the domain, the Region and the name of its
+# stack, the zone's id, and what to do: make, update, tag or nothing. The id of one that is still to be
+# made stands for it until then, and NEW_ZONES (domain and id) has those.
+MANAGED=()
+
+# zone_stack DOMAIN: prints the name of its stack. The end tells a.b-c from a-b.c.
+zone_stack() {
+  local name end
+  name=$(printf '%s' "$1" | tr . - | cut -c 1-40) || return 1
+  end=$(printf '%s' "$1" | sha256) || return 1
+  printf '%s-zone-%s-%s' "$PROJECT" "$name" "$(printf '%s' "$end" | cut -c 1-8)"
+}
+
+# zone_tags REGION ID: sets ZONE_TAGS to an object with the tags of a zone.
+zone_tags() {
+  local out
+  out=$(aws route53 list-tags-for-resource --region "$1" --resource-type hostedzone --resource-id "$2" --output json) ||
+    die "cannot read the tags of the Route 53 zone $2"
+  ZONE_TAGS=$(printf '%s' "$out" | jq -ce '.ResourceTagSet.Tags | map({key: .Key, value: .Value}) | from_entries') ||
+    die "unexpected output from the AWS CLI when it read the tags of the Route 53 zone $2"
+}
+
+# wrong_tags TAGS WANTED: prints a line for each tag that is not as it is wanted. Others do not matter.
+wrong_tags() {
+  jq -nr --argjson have "$1" --argjson want "$2" '$want | to_entries[] | select($have[.key] != .value)
+    | .key + ": it " + (if $have[.key] == null then "is gone" else "says " + ($have[.key] | tojson) end) + ", and should say " + .value' ||
+    die "cannot compare the tags of a zone"
+}
+
+# zone_wants PROJECT STACK_ID: prints the tags that rdk gives a zone. There is none of the environment, as
+# several can share the zone: it would be wrong for all but one.
+zone_wants() {
+  jq -nc --arg project "$1" --arg stack "$2" '{"rdk:project": $project, "rdk:zone-stack": $stack}'
+}
+
+# check_managed_zones: finds each zone of the type managed, or asks whether to make it. It changes nothing.
+check_managed_zones() {
+  local rows domain region
+  rows=$(jq -r --arg a "$ACCOUNT_NAME" '[.environments | to_entries | sort_by(.key)[] | .value | select(.account_name == $a) | .region as $region
+      | .dns_zones // {} | .[] | select(.type == "managed") | {domain: .domain, region: $region}]
+    | group_by(.domain)[] | .[0] | [.domain, .region] | @tsv' "$DEPLOYMENT_JSON") ||
+    die "cannot read the zones of the deployment $DEPLOYMENT"
+  [ -n "$rows" ] || return 0
+  log ""
+  log "== the zones that rdk makes: checking =="
+  while IFS=$'\t' read -r domain region <&4; do
+    check_managed_zone "$domain" "$region"
+  done 4<<<"$rows"
+}
+
+# check_managed_zone DOMAIN REGION: the Region is where its stack goes if there is none yet. Only the
+# stack says for certain that a zone is ours. Its tags say in which Region to look, if they are right.
+check_managed_zone() {
+  local domain=$1 region=$2 stack ids id at regions='' found='' doc said='' tags todo=nothing wrong version
+  stack=$(zone_stack "$domain") || die "cannot work out the name of the stack of the zone $domain"
+  zones_called "$region" "$domain"
+  ids=$ZONE_IDS
+  for id in $ids; do
+    zone_tags "$region" "$id"
+    said="$said$(printf '  %s, with the tags %s' "$id" "$ZONE_TAGS" | jq -Rr 'gsub("[[:cntrl:]]"; "")')
+"
+    at=$(printf '%s' "$ZONE_TAGS" | jq -r --arg account "$ACCOUNT" --arg stack "$stack" '."rdk:zone-stack" // ""
+      | (capture("^arn:aws[a-z-]*:cloudformation:(?<region>[a-z0-9-]+):" + $account + ":stack/" + $stack + "/[A-Za-z0-9-]+\\z") | .region) // ""') ||
+      die "cannot read the tags of the Route 53 zone $id"
+    regions="$regions $at"
+  done
+  for at in $regions "${REGION_LIST[@]}"; do
+    case " $found " in
+      *" $at "*) continue ;;
+    esac
+    stack_state "$at" "$stack"
+    if [ "$STACK_STATE" = present ]; then
+      found="${found:+$found }$at"
+    fi
+  done
+  case $found in
+    *" "*) die "the stack $stack is in several Regions ($found), so it is not certain which has the zone $domain. Find out who made each, and what uses them. Nothing was changed" ;;
+  esac
+
+  if [ -z "$found" ]; then
+    [ -z "$ids" ] || {
+      printf '%s' "$said" >&2
+      die "this account already has a public Route 53 zone called $domain (above), and no stack of this project that can be found made it. rdk never takes over what exists. Find out whose it is, and what uses it: another project may have made it, or a person, or somebody deleted the stack $stack. CloudTrail keeps who made a zone for 90 days (CreateHostedZone, in N. Virginia). To have names in that zone on purpose, give it the type route53 in rdk/deployments/$DEPLOYMENT.yaml. Nothing was changed"
+    }
+    ask_for_zone "$domain" "$region" "$stack"
+    remember_stack "$region" "$stack"
+    id=ZNEWRDK${#MANAGED[@]}X
+    MANAGED+=("$domain $region $stack $id make")
+    NEW_ZONES="$NEW_ZONES$domain $id
+"
+    return 0
+  fi
+
+  region=$found
+  remember_stack "$region" "$stack"
+  doc=$(aws cloudformation describe-stacks --region "$region" --stack-name "$stack" --output json) ||
+    die "cannot read the stack $stack in $region"
+  said=$(printf '%s' "$doc" | jq -er '.Stacks[0] | [
+      (.Parameters // [] | map({key: .ParameterKey, value: .ParameterValue}) | from_entries | .Domain, .RepositoryId),
+      (.Outputs // [] | map({key: .OutputKey, value: .OutputValue}) | from_entries | .ZoneId, .ZoneVersion),
+      .StackId] | if all(type == "string" and test("^[^[:space:]]+\\z")) then join(" ") else error("incomplete") end') ||
+    die "the stack $stack in $region is not as rdk makes it, so it is not certain that the zone $domain is ours. Find out who changed it. Nothing was changed"
+  read -r at tags id version said <<<"$said"
+  [ "$at" = "$domain" ] || die "the stack $stack in $region is for the zone $at, and not for $domain. Find out who made it. Nothing was changed"
+  [ "$tags" = "$REPOSITORY_ID" ] ||
+    die "the stack $stack in $region belongs to the repository with id $tags, and not to $REPOSITORY (id $REPOSITORY_ID): another repository with project $PROJECT may use this account. Find out what uses the zone $domain. Nothing was changed"
+  case " $ids " in
+    *" $id "*) ;;
+    *) die "the stack $stack in $region made the zone $id for $domain, and this account has no such zone now${ids:+, but it has $ids}. Somebody deleted it, or it is another. Find out what happened before anything makes a new one: that would have other name servers. CloudTrail keeps who deleted a zone for 90 days (DeleteHostedZone, in N. Virginia). Nothing was changed" ;;
+  esac
+  log "$domain: rdk's own zone $id, of the stack $stack in $region"
+  [ "$ids" = "$id" ] ||
+    log "  warning: this account has more public zones of that name ($ids), which rdk did not make. Find out what they are for."
+  tags=$(zone_wants "$PROJECT" "$said") || die "cannot work out the tags of the zone $domain"
+  zone_tags "$region" "$id"
+  wrong=$(wrong_tags "$ZONE_TAGS" "$tags")
+  if [ -n "$wrong" ]; then
+    log "  Somebody changed its tags. The stack says that the zone is ours, so this run puts them right:"
+    log "$(printf '%s\n' "$wrong" | sed 's/^/    /')"
+    todo=tag
+  fi
+  # The stack's own. It gets no tag with its own id, as it has that already.
+  wrong=$(wrong_tags "$(printf '%s' "$doc" | jq -c '.Stacks[0].Tags // [] | map({key: .Key, value: .Value}) | from_entries')" "$(printf '%s' "$tags" | jq -c 'del(."rdk:zone-stack")')")
+  if [ -n "$wrong" ]; then
+    log "  Somebody changed the tags of its stack, so this run puts them right:"
+    log "$(printf '%s\n' "$wrong" | sed 's/^/    /')"
+    todo=update
+  fi
+  case $version in
+    *[!0-9]*) die "the stack $stack in $region has a malformed ZoneVersion" ;;
+  esac
+  if [ "$version" -lt "$ZONE_VERSION" ]; then
+    log "  Its stack is from an older version of rdk, so this run updates it."
+    todo=update
+  elif [ "$todo" = update ] && [ "$version" -gt "$ZONE_VERSION" ]; then
+    todo=retag
+    # All that a newer template asks for, as it was.
+    printf '%s' "$doc" | jq '.Stacks[0].Parameters | map({ParameterKey, UsePreviousValue: true})' >"$PARAMS_DIR/$stack-same.json" ||
+      die "cannot write the parameters of the stack $stack"
+  fi
+  printf '%s' "$doc" | jq --arg project "$PROJECT" '[.Stacks[0].Tags // [] | .[] | select(.Key != "rdk:project" and (.Key | startswith("aws:") | not))] + [{Key: "rdk:project", Value: $project}]' >"$PARAMS_DIR/$stack-tags.json" ||
+    die "cannot write the tags of the stack $stack"
+  MANAGED+=("$domain $region $stack $id $todo")
+}
+
+# ask_for_zone DOMAIN REGION STACK: goes on only if the zone is to be made.
+ask_for_zone() {
+  local answer
+  log "$1: this account has no such zone, so rdk makes it:"
+  log "  + the public Route 53 zone $1, by the stack $3 in $2"
+  log "It costs US\$0.50 a month, from today, and nothing if it is deleted within 12 hours. rdk never deletes it."
+  log "Nothing uses it until the zone above it, or the registrar, names its servers. From then on the internet"
+  log "finds no other record at or below $1 than those in the new zone. So look there first for records"
+  log "that are in use, such as those for email."
+  ask_above "$1"
+  if [ "$DNS_ASKED" = no ]; then
+    log "warning: cannot ask the internet whether $1 has name servers already."
+  elif [ -n "$DNS_ANSWER" ]; then
+    log ""
+    log "The internet has name servers for $1 already: $(printf '%s' "$DNS_ANSWER" | tr '\n' ' ')"
+    log "A domain that was just registered has those of its registrar. Otherwise another zone is in use, here or in"
+    log "another account. Find out what is in it: a second zone does not have its records."
+    [ -t 0 ] || die "Whether to make a second zone for $1 is for a person to say, and there is no terminal to ask on: run this in one. No option answers it. Nothing was changed"
+    printf 'Make another zone for %s all the same? Type yes: ' "$1"
+    read -r answer || true
+    [ "$answer" = yes ] || die "not approved, so nothing was changed"
+  fi
+  ask "Make the zone $1 in the account $ACCOUNT_NAME ($ACCOUNT)?" "$ALLOW_NEW" --allow-new
+}
+
+# managed_zone DOMAIN: sets ZONE_ID to the id that check_managed_zones found for it, or chose.
+managed_zone() {
+  local entry domain rest
+  for entry in ${MANAGED[@]+"${MANAGED[@]}"}; do
+    read -r domain rest <<<"$entry"
+    if [ "$domain" = "$1" ]; then
+      read -r _ _ ZONE_ID _ <<<"$rest"
+      return 0
+    fi
+  done
+  die "the zone $1 was not looked for, which is a mistake in rdk"
+}
+
+# make_managed_zones: after all is checked, and before the roles, which get the zones' ids.
+make_managed_zones() {
+  local i domain region stack id todo new
+  for i in ${MANAGED[@]+"${!MANAGED[@]}"}; do
+    read -r domain region stack id todo <<<"${MANAGED[$i]}"
+    case $todo in
+      make)
+        make_zone "$domain" "$region" "$stack"
+        new=$ZONE_ID
+        put_zone_id "$id" "$new"
+        id=$new
+        ;;
+      update | retag) update_zone_stack "$domain" "$region" "$stack" "$todo" ;;
+    esac
+    zone_tags_right "$domain" "$region" "$stack" "$id" "$todo"
+    MANAGED[i]="$domain $region $stack $id nothing"
+  done
+}
+
+# zone_parameters_file DOMAIN STACK: writes the parameters of the stack.
+zone_parameters_file() {
+  printf '%s\n' "$ZONE_TEMPLATE" >"$PARAMS_DIR/dns-zone.yaml" || die "cannot write the template of the stack $2"
+  jq -n --arg domain "$1" --arg project "$PROJECT" --arg id "$REPOSITORY_ID" '{Domain: $domain, Project: $project, RepositoryId: $id}
+    | to_entries | map({ParameterKey: .key, ParameterValue: .value})' >"$PARAMS_DIR/$2.json" ||
+    die "cannot write the parameters of the stack $2"
+}
+
+# make_zone DOMAIN REGION STACK: makes the zone, and sets ZONE_ID.
+make_zone() {
+  local out id
+  log ""
+  log "$1: making the zone, with the stack $3 in $2"
+  # The question can be open for long.
+  zones_called "$2" "$1"
+  [ -z "$ZONE_IDS" ] || die "somebody made a zone called $1 since this looked ($ZONE_IDS). Find out who, and what for. No stack was changed"
+  zone_parameters_file "$1" "$3"
+  # If it fails, AWS deletes the stack and the empty zone. So it gets its protection after that.
+  out=$(aws cloudformation create-stack --region "$2" --stack-name "$3" --template-body "file://$PARAMS_DIR/dns-zone.yaml" \
+    --parameters "file://$PARAMS_DIR/$3.json" --tags "Key=rdk:project,Value=$PROJECT" --on-failure DELETE --output json) ||
+    stopped_at "$2" "$3" "the zone $1 was not made"
+  id=$(printf '%s' "$out" | jq -er '.StackId | strings | select(startswith("arn:"))' 2>/dev/null) ||
+    stopped_at "$2" "$3" "unexpected output from the AWS CLI when it made the stack $3 in $2"
+  aws cloudformation wait stack-create-complete --region "$2" --stack-name "$id" ||
+    stopped_at "$2" "$3" "the zone $1 was not made" "For AWS's reasons: aws cloudformation describe-stack-events --region $2 --stack-name $id. Correct that, and run this again"
+  stack_output "$2" "$3" ZoneId
+  [[ $STACK_OUTPUT =~ ^Z[A-Z0-9]+$ ]] || stopped_at "$2" "$3" "the stack $3 in $2 does not say which zone it made"
+  ZONE_ID=$STACK_OUTPUT
+  log "$1: the zone is $ZONE_ID"
+}
+
+# update_zone_stack DOMAIN REGION STACK TODO: gives the stack this template and its tags, or with retag only
+# its tags, as a newer rdk made it. It never replaces the zone, as only another domain would, and that has a
+# stack of its own.
+update_zone_stack() {
+  local out template=(--template-body "file://$PARAMS_DIR/dns-zone.yaml") parameters=$PARAMS_DIR/$3.json
+  log ""
+  log "$3: updating the stack of the zone $1 in $2"
+  if [ "$4" = retag ]; then
+    template=(--use-previous-template) parameters=$PARAMS_DIR/$3-same.json
+  else
+    zone_parameters_file "$1" "$3"
+  fi
+  if ! out=$(aws cloudformation update-stack --region "$2" --stack-name "$3" "${template[@]}" \
+    --parameters "file://$parameters" --tags "file://$PARAMS_DIR/$3-tags.json" --output json 2>&1); then
+    case $out in
+      *"No updates are to be performed"*) return 0 ;;
+    esac
+    printf '%s\n' "$out" >&2
+    stopped_at "$2" "$3" "the stack $3 in $2 was not updated"
+  fi
+  aws cloudformation wait stack-update-complete --region "$2" --stack-name "$3" ||
+    stopped_at "$2" "$3" "the stack $3 in $2 was not updated"
+}
+
+# zone_tags_right DOMAIN REGION STACK ID TODO: turns on the stack's protection, and puts right the zone's
+# tags, which CloudFormation does not look at again.
+zone_tags_right() {
+  local id want wrong list
+  aws cloudformation update-termination-protection --region "$2" --stack-name "$3" --enable-termination-protection >/dev/null ||
+    stopped_at "$2" "$3" "the termination protection of the stack $3 in $2 was not turned on"
+  [ "$5" != nothing ] || return 0
+  id=$(aws cloudformation describe-stacks --region "$2" --stack-name "$3" --query 'Stacks[0].StackId' --output text) ||
+    die "cannot read the stack $3 in $2"
+  want=$(zone_wants "$PROJECT" "$id") || die "cannot work out the tags of the zone $1"
+  zone_tags "$2" "$4"
+  wrong=$(wrong_tags "$ZONE_TAGS" "$want")
+  [ -n "$wrong" ] || return 0
+  list=$(printf '%s' "$want" | jq -c 'to_entries | map({Key: .key, Value: .value})') || die "cannot write the tags of the zone $1"
+  aws route53 change-tags-for-resource --region "$2" --resource-type hostedzone --resource-id "$4" --add-tags "$list" >/dev/null ||
+    stopped_at "$2" "$3" "the tags of the zone $1 ($4) were not put right"
+  zone_tags "$2" "$4"
+  wrong=$(wrong_tags "$ZONE_TAGS" "$want")
+  [ -z "$wrong" ] || stopped_at "$2" "$3" "the zone $1 ($4) still has wrong tags: $wrong"
+  log "$1: the zone's tags are right"
+}
+
+# put_zone_id STANDS_FOR ID: puts the id of a new zone in the parameters of the roles stacks.
+put_zone_id() {
+  local entry env stack file
+  for entry in "${ROLES[@]}"; do
+    read -r env stack <<<"$entry"
+    file=$PARAMS_DIR/roles-$env.json
+    jq --arg was "$1" --arg is "$2" 'map(.ParameterValue |= (split($was) | join($is)))' "$file" >"$file.new" ||
+      die "cannot write the parameters of the roles stack $stack. The zone $2 is made. Run this again"
+    mv -- "$file.new" "$file"
+  done
+}
+
+# say_connections: says of each zone whether the zone above it names its servers, and if not, which
+# record a person has to add. All else is done by then.
+say_connections() {
+  local entry domain region id both
+  for entry in ${MANAGED[@]+"${MANAGED[@]}"}; do
+    read -r domain region _ id _ <<<"$entry"
+    find_zone "$region" "$domain" "$id" "dns_zones in rdk/deployments/$DEPLOYMENT.yaml"
+    ask_above "$domain"
+    log ""
+    if [ "$DNS_ASKED" = no ]; then
+      log "$domain: cannot ask the internet whether the zone above it names its servers. They have to be:"
+    else
+      both=$(LC_ALL=C comm -12 <(printf '%s\n' "$DNS_ANSWER") <(printf '%s\n' "$ZONE_SERVERS")) || die "cannot compare the name servers of $domain"
+      if [ -n "$both" ]; then
+        log "$domain: connected. The internet uses this zone."
+        [ "$DNS_ANSWER" = "$ZONE_SERVERS" ] ||
+          log "  warning: not all of its name servers are the zone's. The internet has: $(printf '%s' "$DNS_ANSWER" | tr '\n' ' '). It should have: $(printf '%s' "$ZONE_SERVERS" | tr '\n' ' ')"
+        continue
+      fi
+      log "$domain: NOT CONNECTED YET. Until it is, AWS proves no certificate for a name in it, and a deployment"
+      log "that would make one stops. Whoever has the zone above it has to add this record there. If $domain"
+      log "itself was registered, set its name servers at the registrar:"
+      [ -z "$DNS_ANSWER" ] ||
+        log "(The internet has other servers now: $(printf '%s' "$DNS_ANSWER" | tr '\n' ' '). What is in that zone stops being found.)"
+    fi
+    log "  name:   $domain"
+    log "  type:   NS"
+    log "  values: $(printf '%s' "$ZONE_SERVERS" | sed '2,$s/^/          /')"
+  done
+}
+
+# list_unused_zones: says which zones rdk made for this project that no environment here has a domain in. It
+# never fails. A zone is found by its tags, wherever its stack is.
+list_unused_zones() {
+  local region=us-east-1 out ids id name unused='' domains
+  case ${REGION_LIST[0]} in
+    us-gov-*) region=us-gov-west-1 ;;
+    cn-*) region=cn-northwest-1 ;;
+  esac
+  if ! out=$(aws resourcegroupstaggingapi get-resources --region "$region" --resource-type-filters route53:hostedzone \
+    --tag-filters "Key=rdk:project,Values=$PROJECT" "Key=rdk:zone-stack" --output json 2>/dev/null) ||
+    ! ids=$(printf '%s' "$out" | jq -er '[.ResourceTagMappingList[].ResourceARN | capture(":hostedzone/(?<id>Z[A-Z0-9]+)\\z") | .id] | join(" ")' 2>/dev/null); then
+    log ""
+    log "note: cannot look for zones that rdk made and nothing uses."
+    return 0
+  fi
+  domains=$(jq -r --arg a "$ACCOUNT_NAME" '[.accounts[$a] as $number | .environments[] | select(.account == $number) | .dns_zones // {} | .[] | select(.type != "none") | .domain] | unique[]' "$DEPLOYMENT_JSON") || return 0
+  for id in $ids; do
+    name=$(aws route53 get-hosted-zone --region "${REGION_LIST[0]}" --id "$id" --query HostedZone.Name --output text 2>/dev/null) || continue
+    name=${name%.}
+    if ! printf '%s\n' "$domains" | jq -Re --arg n "$name" -n '[inputs] | any(. == $n or endswith("." + $n))' >/dev/null; then
+      unused="$unused  $name ($id)
+"
+    fi
+  done
+  [ -n "$unused" ] || return 0
+  log ""
+  log "rdk made these zones for this project, and no environment of this deployment has a domain in them:"
+  log "${unused%?}"
+  log "Each costs US\$0.50 a month, and rdk never deletes one. Find out first what still uses it: another branch, a"
+  log "record that a person made, or email. If nothing does, a person can delete it. First take away the NS record"
+  log "in the zone above it: if that stays, somebody else may be able to take over the name."
 }
 
 # region_roles REGION: sets REGION_ROLES to the entries of ROLES that are in the region.
@@ -1025,7 +2165,7 @@ region_roles() {
 # All of it is a function, so that bash has read the whole script before it runs: the
 # file itself can change while a question is open.
 main() {
-  local arguments=() argument region steps=() step params entry env stack
+  local arguments=() argument region steps=() step params old entry env stack
   for argument in "$@"; do
     case $argument in
       --allow-new) ALLOW_NEW=yes ;;
@@ -1043,6 +2183,7 @@ main() {
   say_trust
   check_caller "${REGION_LIST[0]}"
   write_parameters
+  check_managed_zones
 
   # Every stack is checked, and every question asked, before any is changed: a "no" or
   # a problem at the last one must not leave the first ones changed.
@@ -1050,19 +2191,24 @@ main() {
     log ""
     log "== $region: checking =="
     check_account_stack "$region"
-    steps+=("$region $ACCOUNT_PARAMS")
+    params=$ACCOUNT_PARAMS
     region_roles "$region"
     for entry in "${REGION_ROLES[@]}"; do
       read -r env stack <<<"$entry"
       check_roles_stack "$region" "$env" "$stack"
     done
+    check_old_topic "$region"
+    steps+=("$region $params $OLD_STEP")
   done
+  check_api_role "${REGION_LIST[0]}"
   log ""
   log "Every stack is checked, and nothing was changed until now."
   check_unchanged
   check_access_again
+  [ "$API_ROLE_STEP" != create ] || make_api_role "${REGION_LIST[0]}"
+  make_managed_zones
   for step in "${steps[@]}"; do
-    read -r region params <<<"$step"
+    read -r region params old <<<"$step"
     log ""
     log "== $region: deploying =="
     deploy_account_stack "$region" "$params"
@@ -1071,10 +2217,13 @@ main() {
       read -r env stack <<<"$entry"
       deploy_roles_stack "$region" "$env" "$stack"
     done
+    [ "$old" != remove ] || remove_old_topic "$region"
   done
 
   log ""
   log "Bootstrap for account $ACCOUNT_NAME ($ACCOUNT) is complete."
+  say_connections
+  list_unused_zones
   exit 0
 }
 

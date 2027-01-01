@@ -10,7 +10,7 @@ aws:
   # with that AWS account's 12-digit number, in quotes. To use the example, delete the
   # empty 'accounts' line below, uncomment the example (remove the '# ' of each line) and edit it:
   accounts:
-    sandbox: "385898312997"
+    sandbox: "123456789012"
 # EDIT: one entry for each environment defined (its name in rdk/), with the region it deploys to
 # and, for a production environment, who must approve. To use the example, delete the
 # empty 'environments' line below, uncomment the example (remove the '# ' of each line) and edit it:

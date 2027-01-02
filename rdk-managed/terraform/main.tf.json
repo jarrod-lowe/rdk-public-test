@@ -24,11 +24,127 @@
     }
   },
   "module": {
-    "files": {
-      "account_local": true,
-      "description": "Something to deploy",
-      "name": "${replace(replace(var.names[\"files\"][\"name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
-      "source": "./modules/s3-bucket"
+    "door": {
+      "alarm": {
+        "send": false
+      },
+      "alarm_topic": "${var.deployment.alarm_topic}",
+      "description": "Says which version of its function answers",
+      "document_function": "front",
+      "errors_alarm_name": "${replace(replace(var.names[\"door\"][\"errors_alarm_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "functions": {
+        "front": "${module.front.function_arn}"
+      },
+      "log_group_name": "${replace(replace(var.names[\"door\"][\"log_group_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "name": "${replace(replace(var.names[\"door\"][\"name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "providers": {
+        "aws": "aws",
+        "aws.untagged": "aws.untagged"
+      },
+      "routes": {
+        "GET /version": {
+          "authorization": "AWS_IAM",
+          "function": "front"
+        }
+      },
+      "source": "./modules/http-api"
+    },
+    "front": {
+      "alarm": {
+        "send": false
+      },
+      "alarm_topic": "${var.deployment.alarm_topic}",
+      "description": "Answers the API, and says which of its versions did",
+      "environment": "${var.environment}",
+      "errors_alarm_name": "${replace(replace(var.names[\"front\"][\"errors_alarm_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "log_group_name": "${replace(replace(var.names[\"front\"][\"log_group_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "memory_mb": 128,
+      "name": "${replace(replace(var.names[\"front\"][\"name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "role_boundary_name": "${var.roles.boundary}",
+      "role_name": "${replace(replace(var.names[\"front\"][\"role_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "role_path": "${var.roles.path}",
+      "source": "./modules/lambda",
+      "timeout_seconds": 10,
+      "zip_path": "${path.module}/../../.rdk/build/front.zip"
+    },
+    "health": {
+      "alarm": {
+        "failures_in_a_row": 2,
+        "send": false
+      },
+      "alarm_topic": "${var.deployment.alarm_topic}",
+      "canary_apis": {
+        "RDK_API_DOOR_URL": {
+          "execution_arn": "${module.door.execution_arn}",
+          "url": "${module.door.canary_url}"
+        }
+      },
+      "canary_log_group_name": "${replace(replace(var.names[\"health\"][\"canary_log_group_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "canary_name": "${replace(replace(var.names[\"health\"][\"canary_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "canary_role_name": "${replace(replace(var.names[\"health\"][\"canary_role_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "canary_starter_name": "${replace(replace(var.names[\"health\"][\"canary_starter_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "description": "Checks that the call works, also on a new version during a rollout",
+      "environment": "${var.environment}",
+      "failures_alarm_name": "${replace(replace(var.names[\"health\"][\"failures_alarm_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "log_group_name": "${replace(replace(var.names[\"health\"][\"log_group_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "name": "${replace(replace(var.names[\"health\"][\"name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "policy_statements": [
+        {
+          "actions": [
+            "execute-api:Invoke"
+          ],
+          "effect": "Allow",
+          "resources": [
+            "${module.door.execution_arn}/$default/GET/version"
+          ]
+        }
+      ],
+      "repository": "${var.deployment.repository}",
+      "role_boundary_name": "${var.roles.boundary}",
+      "role_name": "${replace(replace(var.names[\"health\"][\"role_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "role_path": "${var.roles.path}",
+      "schedule": {
+        "every": "6 hours"
+      },
+      "schedule_group_name": "${replace(replace(var.names[\"health\"][\"schedule_group_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "schedule_name": "${replace(replace(var.names[\"health\"][\"schedule_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "scheduler_role_name": "${replace(replace(var.names[\"health\"][\"scheduler_role_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "source": "./modules/scheduled-tests",
+      "tests": "health",
+      "values": {
+        "RDK_API_DOOR_URL": "${module.door.url}"
+      },
+      "zip_path": "${path.module}/../../.rdk/build/health.zip"
+    },
+    "smoke": {
+      "environment": "${var.environment.name}",
+      "policy_statements": [
+        {
+          "actions": [
+            "execute-api:Invoke"
+          ],
+          "effect": "Allow",
+          "resources": [
+            "${module.door.execution_arn}/$default/GET/version"
+          ]
+        }
+      ],
+      "repository": "${var.deployment.repository}",
+      "role_boundary_name": "${var.roles.boundary}",
+      "role_name": "${replace(replace(var.names[\"smoke\"][\"role_name\"], \"{account}\", var.deployment.account), \"{region}\", var.deployment.region)}",
+      "role_path": "${var.roles.path}",
+      "source": "./modules/deploy-tests",
+      "values": {
+        "RDK_API_DOOR_URL": "${module.door.url}"
+      }
+    }
+  },
+  "output": {
+    "rdk_deploy_tests": {
+      "description": "For rdk's pipeline, which runs these tests after the deployment: for each definition, the role to use and the environment variables.",
+      "value": {
+        "smoke": "${module.smoke.tests}"
+      }
     }
   }
 }

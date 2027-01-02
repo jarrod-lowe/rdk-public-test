@@ -1,5 +1,0 @@
-kind: environment
-name: prod
-description: The live test of the audit report, in production
-type: prod
-account: sandbox

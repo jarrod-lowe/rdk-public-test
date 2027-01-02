@@ -1,0 +1,41 @@
+openapi: 3.1.0
+info:
+  title: Door
+  version: "1"
+  description: Says which version of its function answers
+  contact: { name: The test, url: "https://example.test/help" }
+  license: { name: MIT, url: "https://opensource.org/license/mit" }
+servers: [{ url: "https://door.example.test" }]
+x-rdk-function: front
+security: [{ aws: [] }]
+tags: [{ name: app, description: The test itself }]
+paths:
+  /version:
+    get:
+      operationId: getVersion
+      tags: [app]
+      summary: Which version answers
+      responses:
+        "403": { description: You may not make this call }
+        "200": { description: The version, content: { application/json: { schema: { $ref: "#/components/schemas/Version" }, example: { code: one, version: "1" } } } }
+        "429": { $ref: "#/components/responses/TooMany" }
+components:
+  responses:
+    TooMany: { description: Too many calls at once, content: { application/json: { schema: { $ref: "#/components/schemas/Message" }, example: { message: Too Many Requests } } } }
+  schemas:
+    Version:
+      type: object
+      description: The code, and AWS's name of the version
+      required: [code, version]
+      example: { code: one, version: "1" }
+      properties:
+        code: { type: string, pattern: "^[a-z]+$", example: one }
+        version: { type: string, pattern: "^.+$", example: "1" }
+    Message:
+      type: object
+      description: What AWS answers by itself
+      required: [message]
+      example: { message: Too Many Requests }
+      properties: { message: { type: string, pattern: "^.*$", example: Too Many Requests } }
+  securitySchemes:
+    aws: { type: http, scheme: aws4-hmac-sha256, x-rdk-auth: iam, description: Signed by a role of AWS }

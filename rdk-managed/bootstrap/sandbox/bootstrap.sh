@@ -29,17 +29,18 @@ umask 077
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 ACCOUNT_NAME=sandbox
-PROJECT=a48c0102
+PROJECT=b17b0102
 # Where in the state bucket the roles' templates go. No project's roles can write there.
-TEMPLATE_PREFIX=_rdk/templates/a48c0102
+TEMPLATE_PREFIX=_rdk/templates/b17b0102
 # The environments this account hosts, as "environment roles-stack".
 ROLES=(
-  'prod a48c0102-prod-rdk-bootstrap'
+  'live b17b0102-live-rdk-bootstrap'
+  'stage b17b0102-stage-rdk-bootstrap'
 )
 # The names of their roles, the IAM path of the roles that Terraform creates, those
 # roles' permissions boundary, the policies of what the plan and apply roles may
 # read, and the managed policies of the apply role alone, as the naming policy chose them.
-ROLE_NAMES='{"prod":{"plan":"a48c0102-prod-rdk-plan","apply":"a48c0102-prod-rdk-apply","path":"/rdk/a48c0102/prod/","boundary":"a48c0102-prod-rdk-boundary","read":"a48c0102-prod-rdk-read","deploy":"a48c0102-prod-rdk-deploy","web":"a48c0102-prod-rdk-web","events":"a48c0102-prod-rdk-events","settings":"a48c0102-prod-rdk-settings","services":"a48c0102-prod-rdk-services","parameters":"/a48c0102/prod/","published":"/published/prod/","project_published":"/published/prod/a48c0102/"}}'
+ROLE_NAMES='{"live":{"plan":"b17b0102-live-rdk-plan","apply":"b17b0102-live-rdk-apply","path":"/rdk/b17b0102/live/","boundary":"b17b0102-live-rdk-boundary","read":"b17b0102-live-rdk-read","deploy":"b17b0102-live-rdk-deploy","web":"b17b0102-live-rdk-web","events":"b17b0102-live-rdk-events","settings":"b17b0102-live-rdk-settings","services":"b17b0102-live-rdk-services","parameters":"/b17b0102/live/","published":"/published/live/","project_published":"/published/live/b17b0102/"},"stage":{"plan":"b17b0102-stage-rdk-plan","apply":"b17b0102-stage-rdk-apply","path":"/rdk/b17b0102/stage/","boundary":"b17b0102-stage-rdk-boundary","read":"b17b0102-stage-rdk-read","deploy":"b17b0102-stage-rdk-deploy","web":"b17b0102-stage-rdk-web","events":"b17b0102-stage-rdk-events","settings":"b17b0102-stage-rdk-settings","services":"b17b0102-stage-rdk-services","parameters":"/b17b0102/stage/","published":"/published/stage/","project_published":"/published/stage/b17b0102/"}}'
 # The kind of what asks each dns-zone for each name.
 NAME_KINDS='{}'
 

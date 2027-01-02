@@ -1,0 +1,5 @@
+kind: deploy-tests
+name: smoke
+description: Checks that the call works after a deployment
+connections:
+  door: [{ calls: [getVersion] }]

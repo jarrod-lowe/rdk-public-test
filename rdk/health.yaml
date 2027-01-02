@@ -1,0 +1,5 @@
+kind: scheduled-tests
+name: health
+description: Checks that the call works, also on a new version during a rollout
+connections:
+  door: [{ calls: [getVersion] }]

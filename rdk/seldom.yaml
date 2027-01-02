@@ -1,0 +1,12 @@
+kind: policy/scheduled-tests
+name: seldom
+description: Seldom, as the test is short
+schedules:
+  seldom:
+    every: { default: 6 hours }
+alarms:
+  twice:
+    failures_in_a_row: { default: 2 }
+defaults:
+  schedule: { default: seldom }
+  alarm: { default: twice }

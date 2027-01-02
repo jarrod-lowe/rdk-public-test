@@ -38,7 +38,8 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || { printf 'error: cannot find the script directory\n' >&2; exit 1; }
 
 ENVIRONMENTS=(
-  'prod prod'
+  'live prod'
+  'stage stage'
 )
 
 log() { printf '%s\n' "$*"; }

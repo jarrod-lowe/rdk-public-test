@@ -1,0 +1,4 @@
+kind: lambda
+name: front
+description: Answers the API, and says which of its versions did
+timeout_seconds: 10

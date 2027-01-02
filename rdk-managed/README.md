@@ -15,11 +15,17 @@ Each deployment of these definitions says which AWS account every account name i
 and each environment's region and reviewers, in its own file under
 `rdk/deployments/`; they are not listed here.
 
-### prod
+### live
 
 - Type: prod
 - Account name: `sandbox`
-- Description: The live test of the audit report, in production
+- Description: The live test of canary deployments, in production
+
+### stage
+
+- Type: stage
+- Account name: `sandbox`
+- Description: The live test of canary deployments, before production
 
 ## Deployments
 
@@ -113,51 +119,165 @@ policy.
 
 ## Physical names
 
-`{account}` stands for the deployment's account number, and `{region}` for its region. Terraform fills them in when it runs, so these names hold neither.
-
-A bucket name ending `-{account}-{region}-an` is reserved by S3 for that account and region: no other account can ever take it. It is the default; `account_local: false` in the bucket's definition gives a name in S3's global namespace instead, and changing that on a deployed bucket replaces the bucket.
-
 The project's name is in all of them, and AWS cannot rename anything. So `rdk apply` refuses
 to change it, or an environment's account, region or state prefix, after the first apply. If
 nothing is deployed yet, run `rdk apply --allow-renames`.
 
-### files
+### door
 
-- prod
-  - bucket: `a48c0102-prod-files-{account}-{region}-an`
+- live
+  - API: `b17b0102-live-door`
+  - log group: `/b17b0102/live/door`
+  - alarm for errors: `b17b0102-live-door-errors`
+- stage
+  - API: `b17b0102-stage-door`
+  - log group: `/b17b0102/stage/door`
+  - alarm for errors: `b17b0102-stage-door-errors`
+
+### front
+
+- live
+  - function: `b17b0102-live-front`
+  - execution role: `b17b0102-live-front`
+  - log group: `/b17b0102/live/front`
+  - alarm for errors: `b17b0102-live-front-errors`
+- stage
+  - function: `b17b0102-stage-front`
+  - execution role: `b17b0102-stage-front`
+  - log group: `/b17b0102/stage/front`
+  - alarm for errors: `b17b0102-stage-front-errors`
+
+### health
+
+- live
+  - function: `b17b0102-live-health`
+  - tests' role: `b17b0102-live-health`
+  - log group: `/b17b0102/live/health`
+  - schedule group: `b17b0102-live-health`
+  - schedule: `b17b0102-live-health`
+  - scheduler role: `b17b0102-live-health-scheduler`
+  - function for new versions: `b17b0102-live-health-canary`
+  - role of the tests of new versions: `b17b0102-live-health-canary`
+  - log group for new versions: `/b17b0102/live/health/canary`
+  - starter role: `b17b0102-live-health-starter`
+  - alarm for failed runs: `b17b0102-live-health-failures`
+- stage
+  - function: `b17b0102-stage-health`
+  - tests' role: `b17b0102-stage-health`
+  - log group: `/b17b0102/stage/health`
+  - schedule group: `b17b0102-stage-health`
+  - schedule: `b17b0102-stage-health`
+  - scheduler role: `b17b0102-stage-health-scheduler`
+  - function for new versions: `b17b0102-stage-health-canary`
+  - role of the tests of new versions: `b17b0102-stage-health-canary`
+  - log group for new versions: `/b17b0102/stage/health/canary`
+  - starter role: `b17b0102-stage-health-starter`
+  - alarm for failed runs: `b17b0102-stage-health-failures`
 
 ### rdk
 
-- prod
-  - plan role: `a48c0102-prod-rdk-plan`
-  - apply role: `a48c0102-prod-rdk-apply`
-  - permissions boundary: `a48c0102-prod-rdk-boundary`
-  - read policy: `a48c0102-prod-rdk-read`
-  - deploy policy: `a48c0102-prod-rdk-deploy`
-  - web policy: `a48c0102-prod-rdk-web`
-  - events policy: `a48c0102-prod-rdk-events`
-  - settings policy: `a48c0102-prod-rdk-settings`
-  - services policy: `a48c0102-prod-rdk-services`
-  - bootstrap stack: `a48c0102-prod-rdk-bootstrap`
-  - path of the roles it deploys: `/rdk/a48c0102/prod/`
-  - path of its SSM parameters: `/a48c0102/prod/`
-  - path of the addresses that projects publish for each other: `/published/prod/`
-  - path of the addresses that it publishes: `/published/prod/a48c0102/`
+- live
+  - plan role: `b17b0102-live-rdk-plan`
+  - apply role: `b17b0102-live-rdk-apply`
+  - permissions boundary: `b17b0102-live-rdk-boundary`
+  - read policy: `b17b0102-live-rdk-read`
+  - deploy policy: `b17b0102-live-rdk-deploy`
+  - web policy: `b17b0102-live-rdk-web`
+  - events policy: `b17b0102-live-rdk-events`
+  - settings policy: `b17b0102-live-rdk-settings`
+  - services policy: `b17b0102-live-rdk-services`
+  - bootstrap stack: `b17b0102-live-rdk-bootstrap`
+  - path of the roles it deploys: `/rdk/b17b0102/live/`
+  - path of its SSM parameters: `/b17b0102/live/`
+  - path of the addresses that projects publish for each other: `/published/live/`
+  - path of the addresses that it publishes: `/published/live/b17b0102/`
+- stage
+  - plan role: `b17b0102-stage-rdk-plan`
+  - apply role: `b17b0102-stage-rdk-apply`
+  - permissions boundary: `b17b0102-stage-rdk-boundary`
+  - read policy: `b17b0102-stage-rdk-read`
+  - deploy policy: `b17b0102-stage-rdk-deploy`
+  - web policy: `b17b0102-stage-rdk-web`
+  - events policy: `b17b0102-stage-rdk-events`
+  - settings policy: `b17b0102-stage-rdk-settings`
+  - services policy: `b17b0102-stage-rdk-services`
+  - bootstrap stack: `b17b0102-stage-rdk-bootstrap`
+  - path of the roles it deploys: `/rdk/b17b0102/stage/`
+  - path of its SSM parameters: `/b17b0102/stage/`
+  - path of the addresses that projects publish for each other: `/published/stage/`
+  - path of the addresses that it publishes: `/published/stage/b17b0102/`
 
-## Audit report
+### smoke
 
-The pipeline sends a full report of this project to the system below, and that can refuse a deployment before anything
-changes. `rdk audit` shows on your own machine what is less safe than rdk's own defaults, and
-`rdk audit --log-format=jsonl` has the whole report. The system is asked three times for each environment:
+- live
+  - role: `b17b0102-live-smoke`
+- stage
+  - role: `b17b0102-stage-smoke`
 
-- **On a pull request.** The plan is still shown. If the system refuses, the job fails.
-- **Before a deployment,** and for production after the reviewers approve. If the system refuses, nothing is changed.
-- **After it,** to say how it went. That never fails a deployment.
+## Settings from policies
 
-Its messages are on the run, and in the run's summary. The report names every weak point that rdk knows of, and the
-account numbers.
+A policy in `rdk/` says what a size, or another name that a definition asks for,
+means in each type of environment, and what holds where a definition says nothing. A
+value in a definition comes before a default.
 
-- `prod`: `https://pqugze54ce.execute-api.ap-southeast-2.amazonaws.com/rdk` (place `test`, from `rdk/audit.yaml`, by a default). It waits up to 120 seconds (rdk's default). Without a decision in that time: stop (rdk's default)
+- `health`: `schedule.every` is 6 hours in every environment (schedule `seldom`, from `rdk/seldom.yaml`, by a default)
+
+## Alarms
+
+rdk makes these by itself, in every environment:
+
+- A queue with a function has one for messages that were set aside (`alarm.set_aside` is how many), one
+  for a message that waits too long (`alarm.oldest_minutes`), and one for a queue that is stopped, which has
+  no limit to set: it goes off when nothing has asked for messages for 10 minutes, or for 5 minutes more than the
+  function's timeout if that is longer.
+- A function has one for runs that crash, run out of time or return an error to AWS
+  (`alarm.errors` is how many in 5 minutes). An error of your code behind an API or a queue is none of
+  those: the API's alarm, or the queue's, is about that.
+- An API has one for its answers in the 500s (`alarm.errors` is how many in 5 minutes). Calls to its second
+  address, for new code, do not count.
+- A schedule has one for starts that AWS could not make (`alarm.errors` is how many in 5 minutes). What a
+  function, a queue or a step function then does with the run has the alarm of that.
+- A step function has one for jobs that failed or ran out of time (`alarm.failed` is how many in 5 minutes).
+  A step that goes well at a later try is not one, and neither is a job that someone stops.
+- Tests that run all the time have one for runs that fail (`alarm.failures_in_a_row` is how many, one after another).
+  If it says INSUFFICIENT_DATA, the tests do not run at all. That is a message too.
+- A CDN has one for its answers in the 500s (`alarm.errors` is how many within 5 minutes). AWS has the numbers
+  of CDNs in one Region only, some minutes late. So a function of rdk's own reads them, once a minute for each CDN,
+  and the alarm goes on for about 15 minutes after the last such answer. If it says INSUFFICIENT_DATA, that
+  function does not answer, and nothing watches the CDN: its log says why. That is a message too. A site that nobody
+  can reach sets nothing off, as it has no visits.
+- A table that sends events has four: for events that no bus took (`alarm.unsent`), for those that wait
+  (`alarm.waiting_minutes`), for a relay that is behind (`alarm.behind_minutes`) and for one that crashes
+  (`alarm.relay_errors`).
+- A queue that gets events from a bus has two: for records of events that did not reach it (`alarm.undelivered`), and for
+  events in 5 minutes that AWS could not leave a record of (`alarm.unrecorded`).
+
+An alarm sends one message when it goes off, and one when it is over, and nothing in between. So it
+says nothing new of a second message that is set aside, until that queue is empty again. When an alarm is
+new it also sends one that says OK. The text of an alarm says what is wrong and where to look, and has names and numbers only.
+
+They go to an SNS topic of your own: the `alarm_topic` of the environment in the deployment file. rdk makes
+none, and "Who gets the alarms" in the `README.md` of each account, in `bootstrap/`, has the commands to make
+one. To get the messages by email, with the ARN of the topic:
+
+```sh
+aws sns subscribe --region <region> --topic-arn <topic> --protocol email --notification-endpoint <address>
+```
+
+AWS sends a link to that address. Do not follow it. Copy the text after `Token=` in it, up to the next
+`&`, and confirm with this, so that nobody who is sent one of the messages can end your subscription:
+
+```sh
+aws sns confirm-subscription --region <region> --topic-arn <topic> --token <token> --authenticate-on-unsubscribe true
+```
+
+Whether alarms send messages: false in every environment (a default, from `rdk/quiet.yaml`).
+
+When each goes off:
+
+- `door`: `alarm.errors` is 1 in every environment (rdk's default)
+- `front`: `alarm.errors` is 1 in every environment (rdk's default)
+- `health`: `alarm.failures_in_a_row` is 2 in every environment (alarm `twice`, from `rdk/seldom.yaml`, by a default)
 
 ## Bootstrap
 
@@ -267,6 +387,71 @@ The run says what went wrong, and in which definition. What was already made sta
 production is not started if an earlier environment failed. Correct it in a new pull
 request, and merge that: the deployment carries on from there.
 
+## New code of functions
+
+Terraform gives each function that changed a new version, and points the name `canary` at it. Callers use the name
+`live`, which stays at the old version. After Terraform the pipeline moves their calls to the new one (`canary.sh`), as the
+environment's rollout says:
+
+| Environment | Rollout | Share of the calls in each step | Waits |
+| --- | --- | --- | --- |
+| `live` | `brief` | 0%, 50%, and then all | 3 minutes |
+| `stage` | `brief` | 0%, 50%, and then all | 3 minutes |
+
+Where it goes step by step, the pipeline looks at this environment's alarms after each wait. Before each wait it runs the scheduled tests
+that call an API of this project, on the new versions. If they fail twice, if an alarm goes off, if the steps take more than 45 minutes or if the job is cancelled, every call goes back to the old version and the deployment fails. So `main`
+is then not what runs. The next deployment tries again.
+
+- **Only the functions' code and settings move like this.** Everything else in a deployment reaches everyone at once. The plan on a
+  pull request says which functions have new code.
+- **A function's first version gets every call,** as there is no other.
+- **If the job dies,** the calls stay split. The next deployment puts them back on the old version before it does anything else.
+- **Each HTTP API has a second address,** which ends in `/canary`. It has the same calls, checks and limits, and always leads to the newest version.
+
+**If a fix has to get out although it still fails some tests,** start the pipeline by hand: on GitHub under **Actions**, **rdk**, **Run workflow**,
+on `main`, with the bypass ticked and a reason. In that run new code gets every call at once in every environment, whatever the alarms say, and tests that
+fail after a deployment don't keep production from being deployed. The code checks, the check of what a plan deletes, and the approval of
+production still hold. Without the tick it is a normal deployment of `main` again.
+
+A `policy/rollout` in `rdk/` changes this. `rdk explain <function>` says where each rollout comes from.
+
+## Tests of a deployment
+
+After the pipeline has deployed an environment, it runs these tests against it, with
+`go test`. If they fail in development or stage, production is not deployed. In production
+they undo nothing, and the run is marked as failed:
+
+- `deploy-tests/smoke/`, of the definition `smoke`
+
+Their files are yours. `rdk apply` writes one for each call that the definition names,
+`<api>_<call>_call_test.go`, and never changes it again:
+
+- **Another call** gets a file of its own, unless you have tests with the same names already.
+- **A call that you no longer name** leaves its file, which then does not compile. `rdk apply`
+  says which one to delete.
+- **For no tests of a call**, leave only the `package` line in its file. A file that is gone
+  is written again.
+
+The test of a call that can change something is skipped until you say what it sends. To keep
+a test out of production, ask `deploytest.EnvironmentType(t)`. The rest of the time, such as in
+the code checks, they are all skipped, as there is nothing to test.
+
+The tests' role can make the calls that the definition names, and no others. Only a job of
+this repository, on `main`, in the GitHub environment `rdk-tests-<environment>`, can use it.
+GitHub makes that environment by itself. It needs no reviewers: with some, the tests wait for
+them. The job fails if an address is missing, or if a definition has no tests, or, outside
+production, if all of them were skipped. **Re-run failed jobs** on GitHub runs the tests
+again without another deployment, and then goes on to production.
+
+To run them yourself, against what is deployed now:
+
+```sh
+rdk-managed/pipeline/deploy-tests.sh <environment>
+```
+
+This needs Go, `jq` and the AWS CLI, and uses your own AWS login, which must be for the
+environment's account, be able to read Terraform's state, and be allowed the calls.
+
 ## Code checks
 
 The pipeline checks the code on every pull request, and again on `main`, where
@@ -275,8 +460,12 @@ your definitions: `rdk apply` writes the list, `rdk-managed/pipeline/checks.json
 Those of Go also run whenever git tracks a `go.mod` outside `rdk-managed/`, and
 `terraform` whenever there is a `terraform/` directory. The list is:
 
+- `go-lint`: golangci-lint finds no usual mistakes in the Go code, security among them, and gofmt nothing to change. It needs Go. Your settings: `.golangci.yml`. To accept a finding: `//nolint:<linter> // <reason>` at the end of the line.
+- `go-test`: every Go module that git tracks, outside `testdata` and `vendor`, builds, and its tests pass with the race detector. `go mod tidy` has nothing to change, and the downloaded modules are those in `go.sum`. It needs Go and a C compiler.
+- `go-vuln`: the Go code reaches no known vulnerability, in a dependency or in Go itself, says govulncheck. It needs Go. To accept one for now: a line in `.govulncheck-accept`, below.
 - `hook-check`: your own, `hooks/check`. Until you write one it does nothing.
 - `markdown`: rumdl finds no mistakes in the Markdown files, or in the links in them to files and headings here. Your settings: `.rumdl.toml`. To accept a finding: `<!-- rumdl-disable-next-line MD000 -->` on the line before, and the reason in a comment above that.
+- `openapi`: vacuum finds no mistakes in the OpenAPI documents of your APIs, and nothing missing: what each call does and answers, examples, whom to ask, and what a request may be. All of what it finds are errors. `rdk apply` has checked by then that rdk and AWS can do what they say. Your rules: `.vacuum.yaml`, or Spectral's `.spectral.yaml`, which can use the functions in `rdk-managed/pipeline/config/vacuum-functions`. To accept a finding: `x-lint-ignore: <rule>` in the part of the document that it is about, and the reason in a comment above that.
 - `secrets`: betterleaks finds no passwords, tokens or private keys in any commit that led to this one. What was removed later counts, as the history still has it. On your computer it also looks in what is not committed. Your settings: `.betterleaks.toml`. To accept a finding: its fingerprint on a line in `.betterleaksignore`, and the reason on the line before, after a `#`.
 - `shell`: shellcheck finds no mistakes in the shell scripts, and shfmt nothing to format. Your settings: `.shellcheckrc` and `.editorconfig`. To accept a finding: `# shellcheck disable=SC0000 # <reason>` on the line before.
 - `workflows`: actionlint finds no mistakes in the workflows in `.github`, and zizmor no danger. Your settings: `.github/actionlint.yaml` and `.github/zizmor.yml`. To accept what zizmor finds: `# zizmor: ignore[<rule>] <reason>` at the end of the line.
@@ -298,6 +487,19 @@ GitHub and HashiCorp, with `curl`, `tar`, `xz` and `unzip`. A download is used o
 has the hash that is there. On your computer they are kept in `~/.cache/rdk/tools`, which
 you can delete at any time. A tool of yours, of another version, is not used, so that the
 results are the same everywhere.
+
+### Vulnerabilities
+
+`go-vuln` can fail with no change to the code, as vulnerabilities become known every day.
+Raise the version of the dependency, or of Go in `go.mod`, as it says. If that is not
+possible yet, accept it with a line in `.govulncheck-accept`, a file of yours in the root:
+its id, the last day that you accept it, and the reason.
+
+```text
+GO-2026-1234 2026-12-31 there is no release with the fix yet
+```
+
+After that day the check fails again. A line without a date or a reason is an error.
 
 ### The weekly run
 
@@ -354,7 +556,9 @@ contradicts, and names any reviewer GitHub does not know.
 
 Without it, GitHub creates an unprotected environment the first time a job
 names one, and the pipeline's production check refuses to apply when the
-deployment file lists reviewers and GitHub's environment has none.
+deployment file lists reviewers and GitHub's environment has none. The plan of a pull
+request says so before the merge, and also if GitHub's reviewers are other people than
+the deployment file lists. A `policy/pull-request` can have it fail for that.
 
 On a private repository GitHub offers required reviewers only on its
 Enterprise plan (Free, Pro and Team: public repositories only). The script
@@ -518,7 +722,7 @@ registry, which this lock file does not cover, so it refuses to initialise with
 `-lockfile=readonly`.
 
 Set `deployment` to the path of your deployment's JSON and `env` to one of:
-`prod`.
+`live`, `stage`.
 
 ```sh
 deployment="$(git rev-parse --show-toplevel)/rdk-managed/deployments/<host>/<owner>/<repo>.json"
@@ -531,11 +735,112 @@ terraform init -lockfile=readonly -reconfigure -backend-config=backend.s3.tfback
   "-backend-config=bucket=$(jq -er --arg e "$env" '.environments[$e].state_bucket' "$deployment")" \
   "-backend-config=region=$(jq -er --arg e "$env" '.environments[$e].region' "$deployment")"
 terraform workspace select -or-create "$env"
-terraform apply "-var-file=environments/$env.tfvars.json" "-var-file=$vars"
+../pipeline/canary.sh "$env" --prepare && ../pipeline/versions.sh "$env" --publish && terraform apply "-var-file=environments/$env.tfvars.json" "-var-file=$vars"
 ```
+
+`canary.sh` and `versions.sh` repair what an earlier deployment left, if it stopped halfway: calls that are
+split between two versions of a function, and a version that was not made. They are before the plan, as
+Terraform has to see that. Otherwise they change nothing.
 
 When it is done, go back to where you were:
 
 ```sh
 cd -
 ```
+
+Then give callers the new versions of your functions (see New code of functions). **Without this they stay on
+the old code.** It takes as long as the waits of the rollout, so leave it running:
+
+```sh
+"$(git rev-parse --show-toplevel)/rdk-managed/pipeline/canary.sh" "$env"
+```
+
+If that went well, delete the old versions of your functions, as the pipeline does, or leave that to its next
+deployment:
+
+```sh
+"$(git rev-parse --show-toplevel)/rdk-managed/pipeline/versions.sh" "$env"
+```
+
+## APIs
+
+Each call goes to one function, and AWS lets in only a request that is signed by a role which may
+make that call. A person's or another project's role needs a policy that says so, with the action
+`execute-api:Invoke`. A function gets its own by a connection. A call for a login lets in a person
+instead, with an access token of the user pool that has the scope. **Anyone can make a call that is listed
+as open**, up to a limit of its own, and nobody is checked. `GET /openapi.json` is open too: it
+answers with the API's document without its `x-` keys, which `rdk-managed/openapi/<API>.json` has too.
+The log says for each request when, which call, the answer's status, how long it took, the role
+and its session, or the ID of the person and of the app, the address it came from and the host name
+that it was sent to. It has no path or query as sent, and no token.
+
+An API with a domain name answers at AWS's own address too, which its functions use.
+
+### door API
+
+- Description: Says which version of its function answers
+- OpenAPI document: `api/openapi.yaml`
+- Call: `getVersion, GET /version, to front`
+- Connected from: `health`, `smoke`
+
+## Tests that run all the time
+
+AWS runs these tests all the time, in every environment: a schedule starts a function, which runs the
+tests of one definition once. The pipeline builds and checks them like your other code.
+
+The default policy runs them every 5 minutes in production and every 1 hour elsewhere, and tests that connect to a
+test login every 1 hour everywhere. "Settings from policies" has what is different here, if anything is.
+
+- **A run fails** if a test fails or the tests do not get to their end, if there are no tests, or if all of them were
+  skipped. Only in production may all be skipped. A run that fails is not tried again: the next one is soon.
+- **The alarm goes off** when enough runs in a row failed (`alarm.failures_in_a_row`), which is when none passed for
+  as long as so many take. It is over as soon as one passes.
+- **INSUFFICIENT_DATA** in place of an alarm means that the tests do not run at all, so nothing says whether all is
+  well. That is a message too. A new alarm has that state until the first run.
+- **Those that call an API of this project test new code too.** During a rollout the pipeline starts them in a
+  second function, which calls the new versions. If they fail twice there, the new code gets no calls. That
+  function has a log of its own, and the alarm does not count it.
+- **The function's log has what the tests print,** for 30 days. rdk's own code prints no token and no secret there, so
+  print none either.
+- **A test that writes does so with every run,** so it has to clear up after itself. The test that rdk writes for
+  a call that can change something is skipped until you say what it sends, and always in production.
+- **The first test of a site** asks for the front page, as anybody can, and wants the status 200 and a web page. It
+  is no browser, and follows no redirect. For a new site it fails until something is published there.
+- **Only the files of a `testdata` directory** beside the tests go to AWS with them. A test can read no others.
+
+To run the tests at once, start the function in AWS's Lambda console with any test event. To stop them, disable the
+schedule in the EventBridge Scheduler console. The next deployment switches it on again.
+
+### health Tests
+
+- Description: Checks that the call works, also on a new version during a rollout
+- Files: `scheduled-tests/health/`
+- Longest run: 2 minutes
+- Test new code: yes
+
+## Connections
+
+### door (http-api)
+
+Connected from:
+
+- health (scheduled-tests)
+  - Settings: `calls: ["getVersion"]`
+- smoke (deploy-tests)
+  - Settings: `calls: ["getVersion"]`
+
+### health (scheduled-tests)
+
+Connects to:
+
+- door (http-api)
+  - Settings: `calls: ["getVersion"]`
+  - Receives: `RDK_API_DOOR_URL`
+
+### smoke (deploy-tests)
+
+Connects to:
+
+- door (http-api)
+  - Settings: `calls: ["getVersion"]`
+  - Receives: `RDK_API_DOOR_URL`

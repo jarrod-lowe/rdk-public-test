@@ -116,17 +116,22 @@ roles stacks that use its bucket.
    ```
 
 4. If a roles stack already exists, check that it is this repository's. Project
-   names must be unique within an account: two repositories with project `a48c0102`
+   names must be unique within an account: two repositories with project `b17b0102`
    and the same environment would share a roles stack (the second deploy would
-   re-point its trust) and a state path, `a48c0102/<environment>/terraform.tfstate`.
+   re-point its trust) and a state path, `b17b0102/<environment>/terraform.tfstate`.
    Its `RepositoryId` parameter must be exactly `repository_id` in the
    deployment's JSON, GitHub's id of the repository:
 
    ```sh
    jq -r '.repository_id' "$deployment"
-   region=$(jq -r '.environments["prod"].region' "${deployment:?}")
+   region=$(jq -r '.environments["live"].region' "${deployment:?}")
    aws cloudformation describe-stacks --region "$region" \
-     --stack-name a48c0102-prod-rdk-bootstrap \
+     --stack-name b17b0102-live-rdk-bootstrap \
+     --query "Stacks[0].Parameters[?ParameterKey=='RepositoryId'].ParameterValue" \
+     --output text
+   region=$(jq -r '.environments["stage"].region' "${deployment:?}")
+   aws cloudformation describe-stacks --region "$region" \
+     --stack-name b17b0102-stage-rdk-bootstrap \
      --query "Stacks[0].Parameters[?ParameterKey=='RepositoryId'].ParameterValue" \
      --output text
    ```
@@ -183,7 +188,7 @@ made of the files when it started, so what it showed. It stops first if someone 
 changed one of the stacks meanwhile. If a deployment fails, it says which stacks are
 done and which are not: correct the reason, and run it again.
 
-The template of a roles stack goes through the state bucket, as `_rdk/templates/a48c0102/<stack>.yaml`,
+The template of a roles stack goes through the state bucket, as `_rdk/templates/b17b0102/<stack>.yaml`,
 because CloudFormation takes at most 51,200 bytes in the call itself. Others may be able to write to
 that bucket. So the script tells CloudFormation which version of the file to read, and a file that
 somebody puts in its place is not read. As a second check, it first makes a change set, which
@@ -227,43 +232,81 @@ are `without_oidc_provider` and `with_oidc_provider`).
 After the stack is created, open its details and turn on termination
 protection.
 
-### Console: environment `prod`
+### Console: environment `live`
 
-Roles stack `a48c0102-prod-rdk-bootstrap`
-(environment `prod`, in the environment's region,
-`environments.prod.region`): template `roles.yaml`, capability
+Roles stack `b17b0102-live-rdk-bootstrap`
+(environment `live`, in the environment's region,
+`environments.live.region`): template `roles.yaml`, capability
 `CAPABILITY_NAMED_IAM`.
 
 | Parameter | Value |
 | --- | --- |
-| `AlarmTopic` | from `environments.prod.stack_parameters.AlarmTopic` in the deployment's JSON |
-| `ApplyRoleName` | `a48c0102-prod-rdk-apply` |
-| `BoundaryPolicyName` | `a48c0102-prod-rdk-boundary` |
-| `CertificateNames` | from `environments.prod.stack_parameters.CertificateNames` in the deployment's JSON |
-| `DeployPolicyName` | `a48c0102-prod-rdk-deploy` |
-| `DnsNames` | from `environments.prod.stack_parameters.DnsNames` in the deployment's JSON |
-| `DnsProofNames` | from `environments.prod.stack_parameters.DnsProofNames` in the deployment's JSON |
-| `DnsReadRoles` | from `environments.prod.stack_parameters.DnsReadRoles` in the deployment's JSON |
-| `DnsWriteRoles` | from `environments.prod.stack_parameters.DnsWriteRoles` in the deployment's JSON |
-| `DnsZoneArns` | from `environments.prod.stack_parameters.DnsZoneArns` in the deployment's JSON |
-| `DnsZoneIds` | from `environments.prod.stack_parameters.DnsZoneIds` in the deployment's JSON |
-| `Environment` | `prod` |
-| `EventsPolicyName` | `a48c0102-prod-rdk-events` |
-| `ParameterPath` | `/a48c0102/prod/` |
-| `PlanRoleName` | `a48c0102-prod-rdk-plan` |
-| `Project` | `a48c0102` |
-| `ProjectPublishedPath` | `/published/prod/a48c0102/` |
-| `PublishedPath` | `/published/prod/` |
-| `ReadPolicyName` | `a48c0102-prod-rdk-read` |
-| `RepositoryId` | from `environments.prod.stack_parameters.RepositoryId` in the deployment's JSON |
-| `RepositoryName` | from `environments.prod.stack_parameters.RepositoryName` in the deployment's JSON |
-| `RepositoryOwner` | from `environments.prod.stack_parameters.RepositoryOwner` in the deployment's JSON |
-| `RepositoryOwnerId` | from `environments.prod.stack_parameters.RepositoryOwnerId` in the deployment's JSON |
-| `RolePath` | `/rdk/a48c0102/prod/` |
-| `ServicesPolicyName` | `a48c0102-prod-rdk-services` |
-| `SettingsPolicyName` | `a48c0102-prod-rdk-settings` |
-| `StateBucket` | from `environments.prod.stack_parameters.StateBucket` in the deployment's JSON |
-| `WebPolicyName` | `a48c0102-prod-rdk-web` |
+| `AlarmTopic` | from `environments.live.stack_parameters.AlarmTopic` in the deployment's JSON |
+| `ApplyRoleName` | `b17b0102-live-rdk-apply` |
+| `BoundaryPolicyName` | `b17b0102-live-rdk-boundary` |
+| `CertificateNames` | from `environments.live.stack_parameters.CertificateNames` in the deployment's JSON |
+| `DeployPolicyName` | `b17b0102-live-rdk-deploy` |
+| `DnsNames` | from `environments.live.stack_parameters.DnsNames` in the deployment's JSON |
+| `DnsProofNames` | from `environments.live.stack_parameters.DnsProofNames` in the deployment's JSON |
+| `DnsReadRoles` | from `environments.live.stack_parameters.DnsReadRoles` in the deployment's JSON |
+| `DnsWriteRoles` | from `environments.live.stack_parameters.DnsWriteRoles` in the deployment's JSON |
+| `DnsZoneArns` | from `environments.live.stack_parameters.DnsZoneArns` in the deployment's JSON |
+| `DnsZoneIds` | from `environments.live.stack_parameters.DnsZoneIds` in the deployment's JSON |
+| `Environment` | `live` |
+| `EventsPolicyName` | `b17b0102-live-rdk-events` |
+| `ParameterPath` | `/b17b0102/live/` |
+| `PlanRoleName` | `b17b0102-live-rdk-plan` |
+| `Project` | `b17b0102` |
+| `ProjectPublishedPath` | `/published/live/b17b0102/` |
+| `PublishedPath` | `/published/live/` |
+| `ReadPolicyName` | `b17b0102-live-rdk-read` |
+| `RepositoryId` | from `environments.live.stack_parameters.RepositoryId` in the deployment's JSON |
+| `RepositoryName` | from `environments.live.stack_parameters.RepositoryName` in the deployment's JSON |
+| `RepositoryOwner` | from `environments.live.stack_parameters.RepositoryOwner` in the deployment's JSON |
+| `RepositoryOwnerId` | from `environments.live.stack_parameters.RepositoryOwnerId` in the deployment's JSON |
+| `RolePath` | `/rdk/b17b0102/live/` |
+| `ServicesPolicyName` | `b17b0102-live-rdk-services` |
+| `SettingsPolicyName` | `b17b0102-live-rdk-settings` |
+| `StateBucket` | from `environments.live.stack_parameters.StateBucket` in the deployment's JSON |
+| `WebPolicyName` | `b17b0102-live-rdk-web` |
+
+### Console: environment `stage`
+
+Roles stack `b17b0102-stage-rdk-bootstrap`
+(environment `stage`, in the environment's region,
+`environments.stage.region`): template `roles.yaml`, capability
+`CAPABILITY_NAMED_IAM`.
+
+| Parameter | Value |
+| --- | --- |
+| `AlarmTopic` | from `environments.stage.stack_parameters.AlarmTopic` in the deployment's JSON |
+| `ApplyRoleName` | `b17b0102-stage-rdk-apply` |
+| `BoundaryPolicyName` | `b17b0102-stage-rdk-boundary` |
+| `CertificateNames` | from `environments.stage.stack_parameters.CertificateNames` in the deployment's JSON |
+| `DeployPolicyName` | `b17b0102-stage-rdk-deploy` |
+| `DnsNames` | from `environments.stage.stack_parameters.DnsNames` in the deployment's JSON |
+| `DnsProofNames` | from `environments.stage.stack_parameters.DnsProofNames` in the deployment's JSON |
+| `DnsReadRoles` | from `environments.stage.stack_parameters.DnsReadRoles` in the deployment's JSON |
+| `DnsWriteRoles` | from `environments.stage.stack_parameters.DnsWriteRoles` in the deployment's JSON |
+| `DnsZoneArns` | from `environments.stage.stack_parameters.DnsZoneArns` in the deployment's JSON |
+| `DnsZoneIds` | from `environments.stage.stack_parameters.DnsZoneIds` in the deployment's JSON |
+| `Environment` | `stage` |
+| `EventsPolicyName` | `b17b0102-stage-rdk-events` |
+| `ParameterPath` | `/b17b0102/stage/` |
+| `PlanRoleName` | `b17b0102-stage-rdk-plan` |
+| `Project` | `b17b0102` |
+| `ProjectPublishedPath` | `/published/stage/b17b0102/` |
+| `PublishedPath` | `/published/stage/` |
+| `ReadPolicyName` | `b17b0102-stage-rdk-read` |
+| `RepositoryId` | from `environments.stage.stack_parameters.RepositoryId` in the deployment's JSON |
+| `RepositoryName` | from `environments.stage.stack_parameters.RepositoryName` in the deployment's JSON |
+| `RepositoryOwner` | from `environments.stage.stack_parameters.RepositoryOwner` in the deployment's JSON |
+| `RepositoryOwnerId` | from `environments.stage.stack_parameters.RepositoryOwnerId` in the deployment's JSON |
+| `RolePath` | `/rdk/b17b0102/stage/` |
+| `ServicesPolicyName` | `b17b0102-stage-rdk-services` |
+| `SettingsPolicyName` | `b17b0102-stage-rdk-settings` |
+| `StateBucket` | from `environments.stage.stack_parameters.StateBucket` in the deployment's JSON |
+| `WebPolicyName` | `b17b0102-stage-rdk-web` |
 
 ## With the AWS CLI
 
@@ -319,7 +362,7 @@ executes it only if the template that CloudFormation has in it is yours. Define 
 ```sh
 deploy_roles() {
   bucket="$prefix-$account-$region-an"
-  key="_rdk/templates/a48c0102/$1.yaml"
+  key="_rdk/templates/b17b0102/$1.yaml"
   version=$(aws s3api put-object --region "$region" --bucket "$bucket" --key "$key" --body roles.yaml --output json |
     jq -er '.VersionId | strings | select(. != "" and . != "null") | @uri') || { echo 'no version of the file'; return 1; }
   change=$(aws cloudformation create-change-set --region "$region" --stack-name "$1" \
@@ -359,12 +402,20 @@ aws cloudformation delete-change-set --region "$region" --change-set-name "$chan
 For a stack that is not there yet, or is in the state `REVIEW_IN_PROGRESS`, write `CREATE` in place of
 `UPDATE` below.
 
-### CLI: environment `prod`
+### CLI: environment `live`
 
 ```sh
-region=$(jq -r '.environments["prod"].region' "${deployment:?}")
-jq --arg e prod ".environments[\$e].stack_parameters | $tofile" "$deployment" >"$params/roles-prod.json"
-deploy_roles a48c0102-prod-rdk-bootstrap prod UPDATE
+region=$(jq -r '.environments["live"].region' "${deployment:?}")
+jq --arg e live ".environments[\$e].stack_parameters | $tofile" "$deployment" >"$params/roles-live.json"
+deploy_roles b17b0102-live-rdk-bootstrap live UPDATE
+```
+
+### CLI: environment `stage`
+
+```sh
+region=$(jq -r '.environments["stage"].region' "${deployment:?}")
+jq --arg e stage ".environments[\$e].stack_parameters | $tofile" "$deployment" >"$params/roles-stage.json"
+deploy_roles b17b0102-stage-rdk-bootstrap stage UPDATE
 ```
 
 ## From your own stacks or pipelines
@@ -385,7 +436,7 @@ What rdk relies on, and so what any other way of deploying must keep true:
   profile. rdk compares that tag with what it generates. Never deploy an older
   profile over a newer one.
 - **The roles.** Named as the tables say, and tagged `rdk:project` with the
-  project name (`a48c0102`) and `rdk:environment` with the environment's name: the
+  project name (`b17b0102`) and `rdk:environment` with the environment's name: the
   bucket's policy uses the tags to keep each environment to its own state.
 - **The paths and the boundary.** `RolePath`, `ParameterPath`, `PublishedPath`, `ProjectPublishedPath`
   and `BoundaryPolicyName` come from rdk's naming policy, and Terraform uses the same
@@ -429,20 +480,34 @@ In each region of the account's environments, the account stack named by
 
 One roles stack for each environment:
 
-- `prod` (prod)
-  - stack: `a48c0102-prod-rdk-bootstrap`
-  - plan role: `a48c0102-prod-rdk-plan`
-  - apply role: `a48c0102-prod-rdk-apply`
-  - permissions boundary (a managed policy): `a48c0102-prod-rdk-boundary`
-  - what both roles may read (a managed policy): `a48c0102-prod-rdk-read`
-  - the rest of what both may read (a managed policy): `a48c0102-prod-rdk-settings`
-  - part of what the apply role may do (a managed policy): `a48c0102-prod-rdk-deploy`
-  - what it may do for websites (a managed policy): `a48c0102-prod-rdk-web`
-  - what it may do for events (a managed policy): `a48c0102-prod-rdk-events`
-  - what it may do with single services (a managed policy): `a48c0102-prod-rdk-services`
-  - path of its own SSM parameters: `/a48c0102/prod/`
-  - path of the addresses that projects publish for each other: `/published/prod/`
-  - path of those that this project publishes: `/published/prod/a48c0102/`
+- `live` (prod)
+  - stack: `b17b0102-live-rdk-bootstrap`
+  - plan role: `b17b0102-live-rdk-plan`
+  - apply role: `b17b0102-live-rdk-apply`
+  - permissions boundary (a managed policy): `b17b0102-live-rdk-boundary`
+  - what both roles may read (a managed policy): `b17b0102-live-rdk-read`
+  - the rest of what both may read (a managed policy): `b17b0102-live-rdk-settings`
+  - part of what the apply role may do (a managed policy): `b17b0102-live-rdk-deploy`
+  - what it may do for websites (a managed policy): `b17b0102-live-rdk-web`
+  - what it may do for events (a managed policy): `b17b0102-live-rdk-events`
+  - what it may do with single services (a managed policy): `b17b0102-live-rdk-services`
+  - path of its own SSM parameters: `/b17b0102/live/`
+  - path of the addresses that projects publish for each other: `/published/live/`
+  - path of those that this project publishes: `/published/live/b17b0102/`
+- `stage` (stage)
+  - stack: `b17b0102-stage-rdk-bootstrap`
+  - plan role: `b17b0102-stage-rdk-plan`
+  - apply role: `b17b0102-stage-rdk-apply`
+  - permissions boundary (a managed policy): `b17b0102-stage-rdk-boundary`
+  - what both roles may read (a managed policy): `b17b0102-stage-rdk-read`
+  - the rest of what both may read (a managed policy): `b17b0102-stage-rdk-settings`
+  - part of what the apply role may do (a managed policy): `b17b0102-stage-rdk-deploy`
+  - what it may do for websites (a managed policy): `b17b0102-stage-rdk-web`
+  - what it may do for events (a managed policy): `b17b0102-stage-rdk-events`
+  - what it may do with single services (a managed policy): `b17b0102-stage-rdk-services`
+  - path of its own SSM parameters: `/b17b0102/stage/`
+  - path of the addresses that projects publish for each other: `/published/stage/`
+  - path of those that this project publishes: `/published/stage/b17b0102/`
 
 ## Who gets the alarms
 
@@ -524,9 +589,9 @@ A project with an older rdk makes it again when someone runs that project's `boo
   the same name. It reads the same settings, reads and writes its environment's
   state, and can:
   - create Lambda functions, log groups, S3 buckets, S3 vector buckets, DynamoDB tables and SQS queues, only with the tags
-    `rdk:project` = `a48c0102` and `rdk:environment` = the environment's name, and
-    only under this project's and environment's names (`a48c0102-<environment>-*`,
-    and `/a48c0102/<environment>/*` for log groups);
+    `rdk:project` = `b17b0102` and `rdk:environment` = the environment's name, and
+    only under this project's and environment's names (`b17b0102-<environment>-*`,
+    and `/b17b0102/<environment>/*` for log groups);
   - give a queue to a function by an event source mapping, only with those tags, and only to a
     function of this environment;
   - create empty secrets in AWS Secrets Manager, only with those tags and names, and change their
@@ -588,7 +653,8 @@ A project with an older rdk makes it again when someone runs that project's `boo
     a log is made, changed or deleted, and the role may do that only to its own APIs;
   - create IAM roles, only with those tags, with a name like a function's, in
     the environment's IAM path and with its permissions boundary:
-    - `prod`: path `/rdk/a48c0102/prod/`, boundary `a48c0102-prod-rdk-boundary`;
+    - `live`: path `/rdk/b17b0102/live/`, boundary `b17b0102-live-rdk-boundary`;
+    - `stage`: path `/rdk/b17b0102/stage/`, boundary `b17b0102-stage-rdk-boundary`;
   - change and delete those that already carry both tags and, for roles, the
     boundary. A queue, a secret, an event bus, a step function, a distribution or an encryption key can be deleted only
     if it also has the tag `rdk:deletable`, which rdk gives it when its definition has `deletion_protection: false`. A secret
@@ -877,9 +943,12 @@ parameter is `not set` did nothing: run these lines first.
 4. **Delete the roles stacks**, which affects no other project:
 
    ```sh
-   region=$(jq -r '.environments["prod"].region' "${deployment:?}")
-   aws cloudformation delete-stack --region "${region:?}" --stack-name a48c0102-prod-rdk-bootstrap &&
-     aws cloudformation wait stack-delete-complete --region "${region:?}" --stack-name a48c0102-prod-rdk-bootstrap
+   region=$(jq -r '.environments["live"].region' "${deployment:?}")
+   aws cloudformation delete-stack --region "${region:?}" --stack-name b17b0102-live-rdk-bootstrap &&
+     aws cloudformation wait stack-delete-complete --region "${region:?}" --stack-name b17b0102-live-rdk-bootstrap
+   region=$(jq -r '.environments["stage"].region' "${deployment:?}")
+   aws cloudformation delete-stack --region "${region:?}" --stack-name b17b0102-stage-rdk-bootstrap &&
+     aws cloudformation wait stack-delete-complete --region "${region:?}" --stack-name b17b0102-stage-rdk-bootstrap
    ```
 
    This waits until each is gone, and then says nothing, as for a stack that was not there. If it
@@ -893,13 +962,16 @@ parameter is `not set` did nothing: run these lines first.
 
    Correct that, and delete the stack again. If roles still use the permissions boundary, see
    "If a roles stack was deleted too early" below.
-5. **Delete the state** of these environments, and their roles' templates. Delete nothing else under `a48c0102/`: another
+5. **Delete the state** of these environments, and their roles' templates. Delete nothing else under `b17b0102/`: another
    repository can have its state there. Old versions go after 90 days, and delete markers stay.
 
    ```sh
-   region=$(jq -r '.environments["prod"].region' "${deployment:?}")
-   aws s3 rm --recursive --region "${region:?}" "s3://${prefix:?}-${account:?}-${region:?}-an/a48c0102/prod/"
-   aws s3 rm --region "${region:?}" "s3://${prefix:?}-${account:?}-${region:?}-an/_rdk/templates/a48c0102/a48c0102-prod-rdk-bootstrap.yaml"
+   region=$(jq -r '.environments["live"].region' "${deployment:?}")
+   aws s3 rm --recursive --region "${region:?}" "s3://${prefix:?}-${account:?}-${region:?}-an/b17b0102/live/"
+   aws s3 rm --region "${region:?}" "s3://${prefix:?}-${account:?}-${region:?}-an/_rdk/templates/b17b0102/b17b0102-live-rdk-bootstrap.yaml"
+   region=$(jq -r '.environments["stage"].region' "${deployment:?}")
+   aws s3 rm --recursive --region "${region:?}" "s3://${prefix:?}-${account:?}-${region:?}-an/b17b0102/stage/"
+   aws s3 rm --region "${region:?}" "s3://${prefix:?}-${account:?}-${region:?}-an/_rdk/templates/b17b0102/b17b0102-stage-rdk-bootstrap.yaml"
    ```
 
 The rest is shared. Do it only if **no other project uses this account**, in any

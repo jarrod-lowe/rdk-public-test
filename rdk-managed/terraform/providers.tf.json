@@ -9,7 +9,7 @@
           {
             "tags": {
               "rdk:environment": "${var.environment.name}",
-              "rdk:project": "a48c0102"
+              "rdk:project": "b17b0102"
             }
           }
         ],

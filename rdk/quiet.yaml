@@ -1,0 +1,4 @@
+kind: policy/alarms
+name: quiet
+description: Nobody gets the alarms of a test
+send: { default: false }

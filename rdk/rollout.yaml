@@ -1,0 +1,12 @@
+kind: policy/rollout
+name: rollout
+description: Short, as the test is, with time to cancel it
+rollouts:
+  brief:
+    strategy: canary
+    steps:
+      - { share: 0%, test_runs: 1, wait_after_each: 0 seconds }
+      - { share: 50%, test_runs: 1, wait_after_each: 3 minutes }
+    alarms_already_on: ignore
+defaults:
+  rollout: { default: brief }

@@ -1,0 +1,5 @@
+kind: environment
+name: live
+description: The live test of canary deployments, in production
+type: prod
+account: sandbox

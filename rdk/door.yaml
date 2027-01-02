@@ -1,0 +1,4 @@
+kind: http-api
+name: door
+description: Says which version of its function answers
+openapi: api/openapi.yaml

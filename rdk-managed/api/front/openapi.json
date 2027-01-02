@@ -1,0 +1,132 @@
+{
+  "components": {
+    "responses": {
+      "TooMany": {
+        "content": {
+          "application/json": {
+            "example": {
+              "message": "Too Many Requests"
+            },
+            "schema": {
+              "$ref": "#/components/schemas/Message"
+            }
+          }
+        },
+        "description": "Too many calls at once"
+      }
+    },
+    "schemas": {
+      "Message": {
+        "description": "What AWS answers by itself",
+        "example": {
+          "message": "Too Many Requests"
+        },
+        "properties": {
+          "message": {
+            "example": "Too Many Requests",
+            "pattern": "^.*$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "type": "object"
+      },
+      "Version": {
+        "description": "The code, and AWS's name of the version",
+        "example": {
+          "code": "one",
+          "version": "1"
+        },
+        "properties": {
+          "code": {
+            "example": "one",
+            "pattern": "^[a-z]+$",
+            "type": "string"
+          },
+          "version": {
+            "example": "1",
+            "pattern": "^.+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "version"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "aws": {
+        "description": "Signed by a role of AWS",
+        "scheme": "aws4-hmac-sha256",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "contact": {
+      "name": "The test",
+      "url": "https://example.test/help"
+    },
+    "description": "Says which version of its function answers",
+    "license": {
+      "name": "MIT",
+      "url": "https://opensource.org/license/mit"
+    },
+    "title": "Door",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/version": {
+      "get": {
+        "operationId": "getVersion",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "code": "one",
+                  "version": "1"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Version"
+                }
+              }
+            },
+            "description": "The version"
+          },
+          "403": {
+            "description": "You may not make this call"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooMany"
+          }
+        },
+        "summary": "Which version answers",
+        "tags": [
+          "app"
+        ]
+      }
+    }
+  },
+  "security": [
+    {
+      "aws": []
+    }
+  ],
+  "servers": [
+    {
+      "url": "https://door.example.test"
+    }
+  ],
+  "tags": [
+    {
+      "description": "The test itself",
+      "name": "app"
+    }
+  ]
+}

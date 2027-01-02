@@ -1,0 +1,5 @@
+kind: environment
+name: stage
+description: The live test of canary deployments, before production
+type: stage
+account: sandbox
